@@ -234,18 +234,20 @@ private struct ExpandedSlide: View {
         }
         .overlay(alignment: .bottom) {
             if controls {
-                VStack(spacing: 6) {
-                    HStack {
-                        Button("السابق") { Task { await deck.move(-1) } }.disabled(deck.busy || deck.index == 0)
-                        Text("\(deck.index + 1) / \(deck.count)").font(.caption.monospacedDigit())
-                        Button("التالي") { Task { await deck.move(1) } }.disabled(!deck.canAdvance)
-                        if let reader { ReadControl(reader: reader, deck: deck) }
-                    }.padding(8).background(.black.opacity(0.8), in: Capsule())
-                    JointAdvanceButton(notes: notes, audience: audience)
-                        .tint(.blue)
-                }
-                .padding(.bottom, 4)
+                HStack {
+                    Button("السابق") { Task { await deck.move(-1) } }.disabled(deck.busy || deck.index == 0)
+                    Text("\(deck.index + 1) / \(deck.count)").font(.caption.monospacedDigit())
+                    Button("التالي") { Task { await deck.move(1) } }.disabled(!deck.canAdvance)
+                    if let reader { ReadControl(reader: reader, deck: deck) }
+                }.padding(8).background(.black.opacity(0.8), in: Capsule())
             }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            JointAdvanceButton(notes: notes, audience: audience)
+                .tint(.blue)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity)
+                .background(Color.black)
         }
         .foregroundStyle(.white).tint(.white)
     }
