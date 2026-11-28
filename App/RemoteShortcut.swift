@@ -4,6 +4,7 @@ import UIKit
 extension RemoteAction: AppEnum {
     static var typeDisplayRepresentation: TypeDisplayRepresentation = "أمر العرض"
     static var caseDisplayRepresentations: [RemoteAction: DisplayRepresentation] = [
+        .bothNext: "التالي للملفين",
         .read: "قراءة الملف الخاص / إيقاف مؤقت / استئناف",
         .audienceNext: "الشريحة التالية للجمهور",
         .audiencePrevious: "الشريحة السابقة للجمهور",
@@ -158,8 +159,18 @@ struct DirectSettings: AppIntent {
     }
 }
 
+struct DirectBothNext: AppIntent {
+    static var title: LocalizedStringResource = "التالي للملفين"
+    static var openAppWhenRun = false
+    @MainActor func perform() async throws -> some IntentResult {
+        try await runPresentationCommand(.bothNext)
+        return .result()
+    }
+}
+
 struct PresentationShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
+        AppShortcut(intent: DirectBothNext(), phrases: ["التالي للملفين في \(.applicationName)"], shortTitle: "التالي للملفين", systemImageName: "forward.fill")
         AppShortcut(intent: DirectAudienceNext(), phrases: ["تقديم شريحة الجمهور في \(.applicationName)"], shortTitle: "تقديم شريحة الجمهور", systemImageName: "forward.end.fill")
         AppShortcut(intent: DirectAudiencePrevious(), phrases: ["إرجاع شريحة الجمهور في \(.applicationName)"], shortTitle: "إرجاع شريحة الجمهور", systemImageName: "backward.end.fill")
         AppShortcut(intent: DirectRead(), phrases: ["قراءة أو إيقاف مؤقت في \(.applicationName)"], shortTitle: "قراءة أو إيقاف مؤقت", systemImageName: "speaker.wave.2")

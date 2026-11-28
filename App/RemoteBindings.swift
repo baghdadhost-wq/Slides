@@ -4,11 +4,12 @@ import Combine
 import GameController
 
 enum RemoteAction: String, CaseIterable {
-    case read, audienceNext, audiencePrevious, notesNext, notesPrevious, blank
+    case bothNext, read, audienceNext, audiencePrevious, notesNext, notesPrevious, blank
     case openNotes, linkNotes, openAudience, linkAudience, voice, settings
 
     var title: String {
         switch self {
+        case .bothNext: return "التالي للملفين"
         case .read: return "قراءة الملف الخاص / إيقاف مؤقت / استئناف"
         case .audienceNext: return "الشريحة التالية للجمهور"
         case .audiencePrevious: return "الشريحة السابقة للجمهور"

@@ -192,6 +192,28 @@ final class Deck: ObservableObject {
         } catch { self.error = error.localizedDescription }
     }
 
+    var canAdvance: Bool { !busy && index + 1 < count }
+
+    static func advanceTogether(_ notes: Deck, _ audience: Deck) async {
+        guard notes.canAdvance, audience.canAdvance,
+              let privateFile = notes.document, let publicFile = audience.document else { return }
+        notes.busy = true
+        audience.busy = true
+        defer { notes.busy = false; audience.busy = false }
+        var rendering = notes
+        do {
+            let privateImage = try await privateFile.image(at: notes.index + 1)
+            rendering = audience
+            let publicImage = try await publicFile.image(at: audience.index + 1)
+            notes.onWillChangeSlide?()
+            audience.onWillChangeSlide?()
+            notes.image = privateImage
+            notes.index += 1
+            audience.image = publicImage
+            audience.index += 1
+        } catch { rendering.error = error.localizedDescription }
+    }
+
     func move(_ delta: Int) async {
         let target = index + delta
         guard !busy, let document, (0..<count).contains(target) else { return }

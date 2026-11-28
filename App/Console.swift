@@ -45,11 +45,14 @@ struct Console: View {
                     Panel(deck: session.notes, title: "ملفي الخاص", symbol: "lock.fill", commands: commands, reader: session.reader)
                     Panel(deck: session.audience, title: "عرض الجمهور", symbol: "display", commands: commands)
                 }
-                Button {
+                HStack {
+                    JointAdvanceButton(notes: session.notes, audience: session.audience)
+                    Button {
                     session.blank.toggle()
                 } label: {
                     Label(session.blank ? "استئناف عرض الجمهور" : "تعتيم شاشة الجمهور", systemImage: session.blank ? "play.fill" : "rectangle.fill")
                 }.buttonStyle(.bordered)
+                }
             }.padding(12)
         }.environment(\.layoutDirection, .rightToLeft)
         .onAppear {
@@ -62,6 +65,7 @@ struct Console: View {
         .onChange(of: phase) { _, value in if value == .active { updateVoice() } }
         .onReceive(commands) { action in
             switch action {
+            case .bothNext: Task { await Deck.advanceTogether(session.notes, session.audience) }
             case .read: session.reader.toggle(session.notes)
             case .audienceNext: Task { await session.audience.move(1) }
             case .audiencePrevious: Task { await session.audience.move(-1) }
@@ -168,5 +172,15 @@ struct Panel: View {
             .alert("تعذر عرض الشريحة", isPresented: Binding(get: { deck.error != nil }, set: { if !$0 { deck.error = nil } })) {
                 Button("حسنا") { deck.error = nil }
             } message: { Text(deck.error ?? "") }
+    }
+}
+
+private struct JointAdvanceButton: View {
+    @ObservedObject var notes: Deck
+    @ObservedObject var audience: Deck
+    var body: some View {
+        Button("التالي للملفين") { Task { await Deck.advanceTogether(notes, audience) } }
+            .buttonStyle(.borderedProminent)
+            .disabled(!notes.canAdvance || !audience.canAdvance)
     }
 }

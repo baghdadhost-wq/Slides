@@ -9,6 +9,7 @@ struct DeviceLinkView: View {
     @State private var editing = false
     @State private var showingPhysical = false
     @AppStorage("Slides.RemotePanel.v1") private var layout = "audienceNext,audiencePrevious,read,blank,notesNext,notesPrevious"
+    @AppStorage("Slides.didAddJointAdvance") private var didAddJointAdvance = false
     private var buttons: [RemoteAction] {
         layout.split(separator: ",").compactMap { RemoteAction(rawValue: String($0)) }
     }
@@ -88,6 +89,11 @@ struct DeviceLinkView: View {
             .sheet(isPresented: $showingPhysical, onDismiss: { link.editingPhysicalControls = false }) { RemoteSetup(bindings: Session.shared.remote) }
             .navigationTitle(companion ? "Slides Remote" : "ربط جهاز ثان")
             .toolbar { if !companion { Button("تم") { dismiss() } } }
+        }.onAppear {
+            if !didAddJointAdvance {
+                if !buttons.contains(.bothNext) { save([.bothNext] + buttons) }
+                didAddJointAdvance = true
+            }
         }.environment(\.layoutDirection, .rightToLeft)
     }
 }
