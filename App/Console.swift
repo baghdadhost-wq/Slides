@@ -62,6 +62,7 @@ struct Console: View {
              .overlay {
                  if let expanded {
                      ExpandedSlide(deck: expanded == .notes ? session.notes : session.audience,
+                                   notes: session.notes, audience: session.audience,
                                    reader: expanded == .notes ? session.reader : nil,
                                    close: { self.expanded = nil })
                          .id(expanded)
@@ -207,6 +208,8 @@ private struct JointAdvanceButton: View {
 
 private struct ExpandedSlide: View {
     @ObservedObject var deck: Deck
+    let notes: Deck
+    let audience: Deck
     let reader: SlideReader?
     let close: () -> Void
     @State private var controls = true
@@ -231,12 +234,17 @@ private struct ExpandedSlide: View {
         }
         .overlay(alignment: .bottom) {
             if controls {
-                HStack {
-                    Button("السابق") { Task { await deck.move(-1) } }.disabled(deck.busy || deck.index == 0)
-                    Text("\(deck.index + 1) / \(deck.count)").font(.caption.monospacedDigit())
-                    Button("التالي") { Task { await deck.move(1) } }.disabled(!deck.canAdvance)
-                    if let reader { ReadControl(reader: reader, deck: deck) }
-                }.padding(8).background(.black.opacity(0.8), in: Capsule())
+                VStack(spacing: 6) {
+                    HStack {
+                        Button("السابق") { Task { await deck.move(-1) } }.disabled(deck.busy || deck.index == 0)
+                        Text("\(deck.index + 1) / \(deck.count)").font(.caption.monospacedDigit())
+                        Button("التالي") { Task { await deck.move(1) } }.disabled(!deck.canAdvance)
+                        if let reader { ReadControl(reader: reader, deck: deck) }
+                    }.padding(8).background(.black.opacity(0.8), in: Capsule())
+                    JointAdvanceButton(notes: notes, audience: audience)
+                        .tint(.blue)
+                }
+                .padding(.bottom, 4)
             }
         }
         .foregroundStyle(.white).tint(.white)
