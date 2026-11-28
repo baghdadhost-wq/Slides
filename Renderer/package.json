@@ -2,14 +2,16 @@
   "name": "slides-renderer",
   "version": "1.0.0",
   "scripts": {
-    "build": "esbuild index.js --bundle --minify --target=safari17 --outfile=../App/Renderer/deck.js"
+    "build": "esbuild index.js --bundle --minify --target=safari17 --outfile=../App/Renderer/deck.js",
+    "postinstall": "patch-package"
   },
   "type": "commonjs",
   "dependencies": {
     "pptx-browser": "4.1.5"
   },
   "devDependencies": {
-    "esbuild": "0.25.12"
+    "esbuild": "0.25.12",
+    "patch-package": "8.0.1"
   },
   "private": "true"
 }

@@ -11,10 +11,19 @@ final class SlideReader: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     private var current: AVSpeechUtterance?
     private var ownsAudioSession = false
 
-    static var bestVoice: AVSpeechSynthesisVoice? {
+    static var arabicVoices: [AVSpeechSynthesisVoice] {
         AVSpeechSynthesisVoice.speechVoices().filter {
             $0.language.split(separator: "-").first == "ar" && !$0.voiceTraits.contains(.isPersonalVoice)
-        }.max { $0.quality.rawValue < $1.quality.rawValue }
+        }.sorted { lhs, rhs in
+            if lhs.quality != rhs.quality { return lhs.quality.rawValue > rhs.quality.rawValue }
+            return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
+        }
+    }
+
+    static var bestVoice: AVSpeechSynthesisVoice? {
+        let voices = arabicVoices
+        let saved = UserDefaults.standard.string(forKey: "Slides.arabicVoiceID")
+        return voices.first(where: { $0.identifier == saved }) ?? voices.first
     }
 
     override init() {

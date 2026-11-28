@@ -32,6 +32,12 @@ final class DeviceLink: NSObject, ObservableObject {
     private var device: CBPeripheral?
     private var channel: CBCharacteristic?
     private var authorized: UUID?
+    private var resumeCredential: (peer: UUID, pin: String, expiry: Date)?
+    private var authenticatedPIN = ""
+    private var recovering = false
+    var keepsBluetoothSession: Bool {
+        radio == .bluetooth && (connected || recovering || (mode == .host && resumeCredential != nil))
+    }
     private var subscribed = Set<UUID>()
     private var timeout: DispatchWorkItem?
 
@@ -87,6 +93,7 @@ final class DeviceLink: NSObject, ObservableObject {
         if peripheralManager?.state == .poweredOn { peripheralManager?.stopAdvertising(); peripheralManager?.removeAllServices() }
         advertiser = nil; browser = nil; mc = nil; selected = nil
         central = nil; peripheralManager = nil; device = nil; channel = nil; authorized = nil
+        resumeCredential = nil; authenticatedPIN = ""; recovering = false
         peers.removeAll(); devices.removeAll(); hosts.removeAll(); subscribed.removeAll()
         connected = false; busy = false; failures = 0; enteredPIN = ""; pin = ""; mode = .idle; status = ""
     }
@@ -131,7 +138,7 @@ final class DeviceLink: NSObject, ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: timer)
     }
     private func fail(_ message: String) { stop(); status = message }
-    private func ready() { cancelTimer(); connected = true; busy = false; status = "متصل" }
+    private func ready() { recovering = false; cancelTimer(); connected = true; busy = false; status = "متصل" }
 }
 
 extension DeviceLink: MCNearbyServiceAdvertiserDelegate, MCNearbyServiceBrowserDelegate, MCSessionDelegate {
@@ -206,7 +213,12 @@ extension DeviceLink: CBCentralManagerDelegate, CBPeripheralDelegate, CBPeripher
     func peripheralManager(_ manager: CBPeripheralManager, central: CBCentral, didUnsubscribeFrom characteristic: CBCharacteristic) {
         guard peripheralManager === manager else { return }
         subscribed.remove(central.identifier)
-        if authorized == central.identifier { authorized = nil; connected = false; pin = String(Int.random(in: 100000...999999)); status = "بانتظار جهاز التحكم" }
+        if authorized == central.identifier {
+            resumeCredential = (central.identifier, authenticatedPIN, Date().addingTimeInterval(90))
+            authorized = nil; connected = false
+            pin = String(Int.random(in: 100000...999999))
+            status = "بانتظار عودة جهاز التحكم"
+        }
     }
     func peripheralManager(_ manager: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {
         guard let request = requests.first else { return }
@@ -214,7 +226,11 @@ extension DeviceLink: CBCentralManagerDelegate, CBPeripheralDelegate, CBPeripher
               request.characteristic.uuid == commandID, let data = request.value, data.count <= 64,
               subscribed.contains(request.central.identifier) else { manager.respond(to: request, withResult: .requestNotSupported); return }
         let message = String(decoding: data, as: UTF8.self)
-        if message.hasPrefix("#"), authorized == nil, valid(String(message.dropFirst())) {
+        let supplied = String(message.dropFirst())
+        let resume = resumeCredential.map { $0.peer == request.central.identifier && $0.expiry > Date() && $0.pin == supplied } ?? false
+        if message.hasPrefix("#"), (authorized == nil || authorized == request.central.identifier),
+           (resume || valid(supplied) || (authorized == request.central.identifier && authenticatedPIN == supplied)) {
+            resumeCredential = nil; authenticatedPIN = supplied
             authorized = request.central.identifier; ready()
             manager.respond(to: request, withResult: .success)
         } else if authorized == request.central.identifier, let action = RemoteAction(rawValue: message), perform?(action) == true {
@@ -240,7 +256,15 @@ extension DeviceLink: CBCentralManagerDelegate, CBPeripheralDelegate, CBPeripher
         if central === manager, device === peripheral { fail(error?.localizedDescription ?? "تعذر الاتصال.") }
     }
     func centralManager(_ manager: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
-        if central === manager, device === peripheral { fail("انقطع اتصال البلوتوث.") }
+        guard central === manager, device === peripheral else { return }
+        guard connected || recovering else { fail("انقطع اتصال البلوتوث أثناء الاقتران."); return }
+        completeWrite(false); cancelTimer()
+        connected = false; recovering = true; busy = true; channel = nil
+        status = "جار استعادة اتصال الريموت…"
+        manager.connect(peripheral)
+        let timer = DispatchWorkItem { [weak self] in self?.fail("تعذرت استعادة الاتصال. أعد الاقتران.") }
+        timeout = timer
+        DispatchQueue.main.asyncAfter(deadline: .now() + 60, execute: timer)
     }
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
         guard device === peripheral else { return }

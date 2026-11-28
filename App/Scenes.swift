@@ -99,7 +99,7 @@ final class PresenterScene: UIResponder, UIWindowSceneDelegate {
     }
     func windowScene(_ windowScene: UIWindowScene, didUpdate previousCoordinateSpace: UICoordinateSpace, interfaceOrientation previousInterfaceOrientation: UIInterfaceOrientation, traitCollection previousTraitCollection: UITraitCollection) { refresh() }
     func sceneDidEnterBackground(_ scene: UIScene) {
-        if !link.canControlWhileLocked && link.mode != .idle { link.stop() }
+        if !link.keepsBluetoothSession && link.mode != .idle { link.stop() }
     }
     func sceneDidDisconnect(_ scene: UIScene) { updateDisplayPower(scene, active: false); link.stop(); NotificationCenter.default.removeObserver(self) }
 }

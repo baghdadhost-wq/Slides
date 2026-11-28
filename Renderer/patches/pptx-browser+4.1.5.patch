@@ -1,0 +1,64 @@
+diff --git a/node_modules/pptx-browser/src/render.js b/node_modules/pptx-browser/src/render.js
+index 8d0e215..c89885f 100644
+--- a/node_modules/pptx-browser/src/render.js
++++ b/node_modules/pptx-browser/src/render.js
+@@ -591,7 +591,9 @@ export async function renderTextBody(ctx, txBody, bx, by, bw, bh, scale, themeCo
+ 
+   for (const para of paragraphs) {
+     const pPr = g1(para, 'pPr');
+-    const algn = attr(pPr, 'algn', 'l'); // l, ctr, r, just, dist
++    const defRPr = g1(pPr, 'defRPr');
++    const rtl = attr(pPr, 'rtl', '0') === '1' || /^[^A-Za-z\u0600-\u06ff]*[\u0600-\u06ff]/.test(para.textContent);
++    const algn = attr(pPr, 'algn', rtl ? 'r' : 'l'); // l, ctr, r, just, dist
+     const lvl = attrInt(pPr, 'lvl', 0);
+     const marL = attrInt(pPr, 'marL', 0) * scale;
+     const indent = attrInt(pPr, 'indent', 0) * scale;
+@@ -603,7 +605,6 @@ export async function renderTextBody(ctx, txBody, bx, by, bw, bh, scale, themeCo
+     const spcBef = g1(pPr, 'spcBef');
+     const spcAft = g1(pPr, 'spcAft');
+     const lnSpc = g1(pPr, 'lnSpc');
+-    const defRPr = g1(pPr, 'defRPr');
+ 
+     // Default font size: lstStyle (lowest) → pPr defRPr (higher) → run rPr (highest)
+     let paraDefSz = defaultFontSz;
+@@ -718,7 +719,7 @@ export async function renderTextBody(ctx, txBody, bx, by, bw, bh, scale, themeCo
+     }
+ 
+     const lnSpcPx = lnSpc ? computeLineHeight(lnSpc, paraDefSz * 127 * scale * fontScaleAttr, scale) : null;
+-    paraLayouts.push({ lines: paraLines, algn, marL, indent, spaceBefore, spaceAfter, lnSpcPx, emptyPara: false, bullet });
++    paraLayouts.push({ lines: paraLines, rtl, algn, marL, indent, spaceBefore, spaceAfter, lnSpcPx, emptyPara: false, bullet });
+ 
+     for (const line of paraLines) {
+       totalHeight += spaceBefore + (lnSpcPx || line.maxSzPx * 1.2) + spaceAfter;
+@@ -866,8 +867,22 @@ export async function renderTextBody(ctx, txBody, bx, by, bw, bh, scale, themeCo
+         return sw;
+       };
+ 
++      // Canvas shapes Arabic in logical order. Keep uniform RTL lines together
++      // so mixed numerals and Arabic retain their native bidirectional layout.
++      let paintRuns = runs;
++      if (paraLayout.rtl && runs.length) {
++        const first = runs[0];
++        const uniform = runs.every(r => r.fontInfo.fontStr === first.fontInfo.fontStr &&
++          JSON.stringify(r.color) === JSON.stringify(first.color) && r.baseline === first.baseline &&
++          r.underline === first.underline && r.strikethrough === first.strikethrough);
++        paintRuns = uniform ? [{ ...first, text: runs.map(r => r.text).join('') }] : runs.slice().reverse();
++        ctx.save();
++        ctx.direction = 'rtl';
++        ctx.textAlign = 'left';
++        justWordGap = 0;
++      }
+       // ── Draw each run ──────────────────────────────────────────────────────
+-      for (const run of runs) {
++      for (const run of paintRuns) {
+         const c = run.color;
+         ctx.fillStyle = c ? colorToCss(c) : '#000000';
+ 
+@@ -902,6 +917,7 @@ export async function renderTextBody(ctx, txBody, bx, by, bw, bh, scale, themeCo
+         }
+       }
+ 
++      if (paraLayout.rtl && runs.length) ctx.restore();
+       curY += lineH;
+     }
+     curY += spaceAfter;

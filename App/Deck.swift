@@ -54,10 +54,11 @@ final class PowerPoint: NSObject, WKNavigationDelegate {
 enum Document {
     case pdf(PDFDocument)
     case office(PowerPoint, Int)
+    case googleCopy(PDFDocument, [String])
 
     var count: Int {
         switch self {
-        case .pdf(let doc): return doc.pageCount
+        case .pdf(let doc), .googleCopy(let doc, _): return doc.pageCount
         case .office(_, let count): return count
         }
     }
@@ -65,6 +66,12 @@ enum Document {
     func text(at index: Int) async throws -> String {
         switch self {
         case .pdf(let document): return document.page(at: index)?.string ?? ""
+        case .googleCopy(let document, let speech):
+            if speech.indices.contains(index), !speech[index].isEmpty { return speech[index] }
+            let text = document.page(at: index)?.string ?? ""
+            // Font subsets in a PDF can map a line to private-use codepoints.
+            if text.unicodeScalars.contains(where: { $0.properties.generalCategory == .privateUse || $0.value == 0xfffd }) { return "" }
+            return text
         case .office(let renderer, _): return try await renderer.text(at: index)
         }
     }
@@ -72,7 +79,7 @@ enum Document {
     func image(at index: Int) async throws -> UIImage {
         switch self {
         case .office(let renderer, _): return try await renderer.image(index)
-        case .pdf(let document):
+        case .pdf(let document), .googleCopy(let document, _):
             guard let page = document.page(at: index) else { throw SlideError("تعذر فتح الصفحة.") }
             let bounds = page.bounds(for: .cropBox)
             guard bounds.width > 0, bounds.height > 0 else { throw SlideError("أبعاد الصفحة غير صالحة.") }
@@ -105,7 +112,28 @@ enum Document {
         guard (response as? HTTPURLResponse)?.statusCode == 200, response.mimeType == "application/pdf" else {
             throw SlideError("تعذر تنزيل العرض. للعروض المقيدة صدّر نسخة PDF أو PPTX وافتحها من الملفات.")
         }
-        return try pdf(Data(contentsOf: file, options: .mappedIfSafe))
+        let data = try Data(contentsOf: file)
+        let pdfDocument = try pdf(data)
+        var officeURL = target
+        officeURL.path = "/presentation/d/" + id + "/export/pptx"
+        var speech: [String] = []
+        // Read logical text runs rather than glyph positions from the Google PDF.
+        if let (officeFile, officeResponse) = try? await URLSession.shared.download(from: officeURL.url!),
+           (officeResponse as? HTTPURLResponse)?.statusCode == 200,
+           let bytes = try? Data(contentsOf: officeFile, options: .mappedIfSafe) {
+            let office = PowerPoint()
+            if let count = try? await office.open(bytes), count == pdfDocument.count {
+                for index in 0..<count {
+                    speech.append((try? await office.text(at: index))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+                }
+            }
+        }
+        let filename = response.suggestedFilename ?? ""
+        var title = (filename as NSString).deletingPathExtension
+        if title.isEmpty || ["pdf", "export"].contains(title.lowercased()) { title = "Google Slides " + String(id.suffix(8)) }
+        let copy = SavedPresentation(title: title, pdf: data, speech: speech)
+        try copy.save(id: id)
+        return try copy.open()
     }
 
     static func local(_ url: URL) async throws -> Document {

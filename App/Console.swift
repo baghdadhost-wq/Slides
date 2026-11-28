@@ -1,6 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import Combine
+import AVFoundation
 
 struct Console: View {
     @ObservedObject var session: Session
@@ -12,7 +13,10 @@ struct Console: View {
     @AppStorage("arabicVoiceSetupSeen") private var setupSeen = false
     @Environment(\.scenePhase) private var phase
     @State private var voiceDescription = ""
+    @AppStorage("Slides.arabicVoiceID") private var preferredVoice = ""
+    @State private var voices: [AVSpeechSynthesisVoice] = []
     private func updateVoice() {
+        voices = SlideReader.arabicVoices
         if let voice = SlideReader.bestVoice {
             let grade = voice.quality == .premium ? "ممتاز" : voice.quality == .enhanced ? "محسن" : "أساسي"
             voiceDescription = "الصوت المتاح: " + voice.name + " (" + grade + ")"
@@ -75,8 +79,16 @@ struct Console: View {
             VStack(alignment: .leading, spacing: 16) {
                 Text("صوت القراءة العربية").font(.title2.bold())
                 Text(voiceDescription).font(.headline)
+                Picker("الصوت العربي", selection: $preferredVoice) {
+                    Text("اختيار تلقائي").tag("")
+                    ForEach(voices, id: \.identifier) { voice in
+                        Text(voice.name + " · " + voice.language + " · " +
+                             (voice.quality == .premium ? "ممتاز" : voice.quality == .enhanced ? "محسن" : "أساسي")).tag(voice.identifier)
+                    }
+                }.pickerStyle(.menu)
+                 .onChange(of: preferredVoice) { _, _ in session.reader.stop(); updateVoice() }
                 Text("لأفضل جودة، افتح الإعدادات ← تسهيلات الاستخدام ← VoiceOver ← النطق، ثم اختر العربية ونزّل صوتا محسنا أو ممتازا إن توفر. يكفي تنزيله مرة واحدة ويمكن إبقاء VoiceOver متوقفا.")
-                Text("يستخدم التطبيق أعلى جودة عربية مثبتة تلقائيا. اضغط زر القراءة أو زر الريموت المخصص للإيقاف المؤقت والاستئناف.")
+                Text("يمكنك تغيير الصوت في أي وقت. اضغط زر القراءة أو زر الريموت المخصص للإيقاف المؤقت والاستئناف.")
                 Button("تم") { showingVoice = false }.buttonStyle(.borderedProminent)
             }.padding().environment(\.layoutDirection, .rightToLeft)
         }
@@ -90,6 +102,7 @@ struct Panel: View {
     let commands: PassthroughSubject<RemoteAction, Never>
     var reader: SlideReader? = nil
     @State private var picking = false
+    @State private var savedSlides = false
     @State private var enteringLink = false
     @State private var link = ""
     private var formats: [UTType] {
@@ -103,6 +116,7 @@ struct Panel: View {
                 Spacer()
                 Menu {
                     Button("اختيار ملف") { picking = true }
+                    Button("العروض المحفوظة") { savedSlides = true }
                     Button("رابط Google Slides") { link = ""; enteringLink = true }
                 } label: { Image(systemName: "folder.badge.plus").frame(minWidth: 44, minHeight: 36) }
                     .accessibilityLabel("فتح عرض في " + title).disabled(deck.busy)
@@ -139,6 +153,7 @@ struct Panel: View {
                 default: break
                 }
             }
+            .sheet(isPresented: $savedSlides) { SavedSlidesView(deck: deck) }
             .fileImporter(isPresented: $picking, allowedContentTypes: formats) { result in
                 switch result {
                 case .success(let url): Task { await deck.replace(named: url.lastPathComponent) { try await Document.local(url) } }
