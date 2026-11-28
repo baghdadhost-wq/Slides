@@ -14,9 +14,7 @@ final class Session: ObservableObject {
 
 @MainActor
 final class PresenterHost: UIHostingController<Console> {
-    #if HAS_SCENE_ACCESSORY
     private var retainedRegistration: AnyObject?
-    #endif
     override func viewDidLoad() {
         super.viewDidLoad()
         #if HAS_SCENE_ACCESSORY
@@ -24,6 +22,12 @@ final class PresenterHost: UIHostingController<Console> {
             let configuration = UISceneConfiguration()
             configuration.delegateClass = AudienceScene.self
             retainedRegistration = registerSceneAccessory(.externalNonInteractive(sceneConfiguration: configuration))
+        }
+        #else
+        if #available(iOS 27.0, *) {
+            let configuration = UISceneConfiguration(name: "Audience", sessionRole: .windowExternalDisplayNonInteractive)
+            configuration.delegateClass = AudienceScene.self
+            retainedRegistration = SlidesRegisterExternalScene(self, configuration) as AnyObject?
         }
         #endif
     }
