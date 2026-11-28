@@ -10,6 +10,7 @@ struct DeviceLinkView: View {
     @State private var showingPhysical = false
     @AppStorage("Slides.RemotePanel.v1") private var layout = "audienceNext,audiencePrevious,read,blank,notesNext,notesPrevious"
     @AppStorage("Slides.didAddJointAdvance") private var didAddJointAdvance = false
+    @AppStorage("Slides.didAddJointPrevious") private var addedPrevious = false
     private var buttons: [RemoteAction] {
         layout.split(separator: ",").compactMap { RemoteAction(rawValue: String($0)) }
     }
@@ -93,6 +94,11 @@ struct DeviceLinkView: View {
             if !didAddJointAdvance {
                 if !buttons.contains(.bothNext) { save([.bothNext] + buttons) }
                 didAddJointAdvance = true
+            }
+            if !addedPrevious {
+                var next = buttons
+                if !next.contains(.bothPrevious) { next.insert(.bothPrevious, at: next.firstIndex(of: .bothNext) ?? 0); save(next) }
+                addedPrevious = true
             }
         }.environment(\.layoutDirection, .rightToLeft)
     }

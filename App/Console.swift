@@ -45,11 +45,10 @@ struct Console: View {
                 }
                 let layout = proxy.size.width > proxy.size.height ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 12))
                 layout {
-                    Panel(deck: session.notes, title: "ملفي الخاص", symbol: "lock.fill", commands: commands, expand: { expanded = .notes }, reader: session.reader)
-                    Panel(deck: session.audience, title: "عرض الجمهور", symbol: "display", commands: commands, expand: { expanded = .audience })
+                    Panel(deck: session.notes, notes: session.notes, audience: session.audience, title: "ملفي الخاص", symbol: "lock.fill", commands: commands, expand: { expanded = .notes }, reader: session.reader)
+                    Panel(deck: session.audience, notes: session.notes, audience: session.audience, title: "عرض الجمهور", symbol: "display", commands: commands, expand: { expanded = .audience })
                 }
                 HStack {
-                    JointAdvanceButton(notes: session.notes, audience: session.audience)
                     Button {
                     session.blank.toggle()
                 } label: {
@@ -78,11 +77,13 @@ struct Console: View {
             }
         }
         .onChange(of: phase) { _, value in if value == .active { updateVoice() } }
+        .onReceive(NotificationCenter.default.publisher(for: AVSpeechSynthesizer.availableVoicesDidChangeNotification)) { _ in updateVoice() }
         .onReceive(commands) { action in
             switch action {
             case .expandNotes: expanded = expanded == .notes ? nil : .notes
             case .expandAudience: expanded = expanded == .audience ? nil : .audience
-            case .bothNext: Task { await Deck.advanceTogether(session.notes, session.audience) }
+            case .bothNext: Task { await Deck.moveTogether(session.notes, session.audience, by: 1) }
+            case .bothPrevious: Task { await Deck.moveTogether(session.notes, session.audience, by: -1) }
             case .read: session.reader.toggle(session.notes)
             case .audienceNext: Task { await session.audience.move(1) }
             case .audiencePrevious: Task { await session.audience.move(-1) }
@@ -109,6 +110,7 @@ struct Console: View {
                 }.pickerStyle(.menu)
                  .onChange(of: preferredVoice) { _, _ in session.reader.stop(); updateVoice() }
                 Text("لأفضل جودة، افتح الإعدادات ← تسهيلات الاستخدام ← VoiceOver ← النطق، ثم اختر العربية ونزّل صوتا محسنا أو ممتازا إن توفر. يكفي تنزيله مرة واحدة ويمكن إبقاء VoiceOver متوقفا.")
+                Text("تعرض القائمة أسماء الأصوات العربية التي يتيحها النظام للتطبيق. قد يتوفر صوت Siri في إعدادات النظام فقط.").font(.footnote)
                 Text("يمكنك تغيير الصوت في أي وقت. اضغط زر القراءة أو زر الريموت المخصص للإيقاف المؤقت والاستئناف.")
                 Button("تم") { showingVoice = false }.buttonStyle(.borderedProminent)
             }.padding().environment(\.layoutDirection, .rightToLeft)
@@ -118,6 +120,8 @@ struct Console: View {
 
 struct Panel: View {
     @ObservedObject var deck: Deck
+    let notes: Deck
+    let audience: Deck
     let title: String
     let symbol: String
     let commands: PassthroughSubject<RemoteAction, Never>
@@ -156,18 +160,14 @@ struct Panel: View {
                 }
                 if deck.busy { ProgressView().tint(.white).padding(10).background(.black.opacity(0.75), in: Capsule()) }
             }.clipShape(RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+            .modifier(JointSwipe(notes: notes, audience: audience))
             HStack {
-                Button { Task { await deck.move(-1) } } label: {
-                    Text("السابق").frame(minWidth: 44, minHeight: 40)
-                }.disabled(deck.index == 0 || deck.busy).accessibilityLabel("الشريحة السابقة")
-                VStack(spacing: 1) {
-                    if !deck.name.isEmpty { Text(deck.name).lineLimit(1).font(.caption2) }
-                    Text(deck.count == 0 ? "—" : "شريحة \(deck.index + 1) من \(deck.count)").font(.caption.monospacedDigit())
-                }.frame(maxWidth: .infinity)
-                Button { Task { await deck.move(1) } } label: {
-                    Text("التالي").frame(minWidth: 44, minHeight: 40)
-                }.disabled(deck.index + 1 >= deck.count || deck.busy).accessibilityLabel("الشريحة التالية")
-            }
+                Text(deck.name).lineLimit(1)
+                Spacer()
+                Text(deck.count == 0 ? "—" : "\(deck.index + 1) / \(deck.count)").monospacedDigit()
+            }.font(.caption)
+            SlideNavigation(deck: deck, notes: notes, audience: audience)
         }.padding(8).frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
             .onReceive(commands) { action in
@@ -196,13 +196,41 @@ struct Panel: View {
     }
 }
 
-private struct JointAdvanceButton: View {
+private struct JointSwipe: ViewModifier {
+    let notes: Deck
+    let audience: Deck
+
+    func body(content: Content) -> some View {
+        content.simultaneousGesture(DragGesture(minimumDistance: 24, coordinateSpace: .global)
+            .onEnded { value in
+                let dx = value.translation.width
+                guard abs(dx) >= 45, abs(dx) > abs(value.translation.height) * 1.4 else { return }
+                Task { await Deck.moveTogether(notes, audience, by: dx > 0 ? 1 : -1) }
+            })
+    }
+}
+
+private struct SlideNavigation: View {
+    @ObservedObject var deck: Deck
     @ObservedObject var notes: Deck
     @ObservedObject var audience: Deck
+
+    private func pair(_ delta: Int) -> some View {
+        HStack(spacing: 5) {
+            Button(delta > 0 ? "التالي" : "السابق") {
+                Task { await deck.move(delta) }
+            }.buttonStyle(.bordered).disabled(!deck.canMove(delta))
+            Button(delta > 0 ? "التالي للجهتين" : "السابق للجهتين") {
+                Task { await Deck.moveTogether(notes, audience, by: delta) }
+            }.buttonStyle(.borderedProminent).tint(.blue)
+             .disabled(!notes.canMove(delta) || !audience.canMove(delta))
+        }
+    }
     var body: some View {
-        Button("التالي للملفين") { Task { await Deck.advanceTogether(notes, audience) } }
-            .buttonStyle(.borderedProminent)
-            .disabled(!notes.canAdvance || !audience.canAdvance)
+        ViewThatFits(in: .horizontal) {
+            HStack { pair(-1); Spacer(minLength: 4); pair(1) }.fixedSize(horizontal: true, vertical: false)
+            VStack(spacing: 2) { pair(-1); pair(1) }
+        }.font(.subheadline)
     }
 }
 
@@ -224,6 +252,7 @@ private struct ExpandedSlide: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
         .onTapGesture { controls.toggle() }
+        .modifier(JointSwipe(notes: notes, audience: audience))
         .accessibilityAction(named: "إظهار أو إخفاء أدوات العرض") { controls.toggle() }
         .accessibilityAction(.escape, close)
         .overlay(alignment: .topTrailing) {
@@ -235,15 +264,13 @@ private struct ExpandedSlide: View {
         .overlay(alignment: .bottom) {
             if controls {
                 HStack {
-                    Button("السابق") { Task { await deck.move(-1) } }.disabled(deck.busy || deck.index == 0)
-                    Text("\(deck.index + 1) / \(deck.count)").font(.caption.monospacedDigit())
-                    Button("التالي") { Task { await deck.move(1) } }.disabled(!deck.canAdvance)
+                    Text(deck.count == 0 ? "—" : "\(deck.index + 1) / \(deck.count)").font(.caption.monospacedDigit())
                     if let reader { ReadControl(reader: reader, deck: deck) }
                 }.padding(8).background(.black.opacity(0.8), in: Capsule())
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            JointAdvanceButton(notes: notes, audience: audience)
+            SlideNavigation(deck: deck, notes: notes, audience: audience)
                 .tint(.blue)
                 .padding(.vertical, 6)
                 .frame(maxWidth: .infinity)

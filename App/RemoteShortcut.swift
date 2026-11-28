@@ -6,7 +6,8 @@ extension RemoteAction: AppEnum {
     static var caseDisplayRepresentations: [RemoteAction: DisplayRepresentation] = [
         .expandNotes: "تكبير أو تصغير الملف الخاص",
         .expandAudience: "تكبير أو تصغير معاينة الجمهور",
-        .bothNext: "التالي للملفين",
+        .bothPrevious: "السابق للجهتين",
+        .bothNext: "التالي للجهتين",
         .read: "قراءة الملف الخاص / إيقاف مؤقت / استئناف",
         .audienceNext: "الشريحة التالية للجمهور",
         .audiencePrevious: "الشريحة السابقة للجمهور",
@@ -162,7 +163,7 @@ struct DirectSettings: AppIntent {
 }
 
 struct DirectBothNext: AppIntent {
-    static var title: LocalizedStringResource = "التالي للملفين"
+    static var title: LocalizedStringResource = "التالي للجهتين"
     static var openAppWhenRun = false
     @MainActor func perform() async throws -> some IntentResult {
         try await runPresentationCommand(.bothNext)
@@ -170,9 +171,19 @@ struct DirectBothNext: AppIntent {
     }
 }
 
+struct DirectBothPrevious: AppIntent {
+    static var title: LocalizedStringResource = "السابق للجهتين"
+    static var openAppWhenRun = false
+    @MainActor func perform() async throws -> some IntentResult {
+        try await runPresentationCommand(.bothPrevious)
+        return .result()
+    }
+}
+
 struct PresentationShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
-        AppShortcut(intent: DirectBothNext(), phrases: ["التالي للملفين في \(.applicationName)"], shortTitle: "التالي للملفين", systemImageName: "forward.fill")
+        AppShortcut(intent: DirectBothPrevious(), phrases: ["السابق للجهتين في \(.applicationName)"], shortTitle: "السابق للجهتين", systemImageName: "backward.fill")
+        AppShortcut(intent: DirectBothNext(), phrases: ["التالي للجهتين في \(.applicationName)", "التالي للملفين في \(.applicationName)"], shortTitle: "التالي للجهتين", systemImageName: "forward.fill")
         AppShortcut(intent: DirectAudienceNext(), phrases: ["تقديم شريحة الجمهور في \(.applicationName)"], shortTitle: "تقديم شريحة الجمهور", systemImageName: "forward.end.fill")
         AppShortcut(intent: DirectAudiencePrevious(), phrases: ["إرجاع شريحة الجمهور في \(.applicationName)"], shortTitle: "إرجاع شريحة الجمهور", systemImageName: "backward.end.fill")
         AppShortcut(intent: DirectRead(), phrases: ["قراءة أو إيقاف مؤقت في \(.applicationName)"], shortTitle: "قراءة أو إيقاف مؤقت", systemImageName: "speaker.wave.2")
