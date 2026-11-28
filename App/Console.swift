@@ -3,7 +3,10 @@ import UniformTypeIdentifiers
 import Combine
 import AVFoundation
 
+private enum LocalPane: Hashable { case notes, audience }
+
 struct Console: View {
+    @State private var expanded: LocalPane?
     @ObservedObject var session: Session
     let commands: PassthroughSubject<RemoteAction, Never>
     @ObservedObject var link: DeviceLink
@@ -42,8 +45,8 @@ struct Console: View {
                 }
                 let layout = proxy.size.width > proxy.size.height ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 12))
                 layout {
-                    Panel(deck: session.notes, title: "ملفي الخاص", symbol: "lock.fill", commands: commands, reader: session.reader)
-                    Panel(deck: session.audience, title: "عرض الجمهور", symbol: "display", commands: commands)
+                    Panel(deck: session.notes, title: "ملفي الخاص", symbol: "lock.fill", commands: commands, expand: { expanded = .notes }, reader: session.reader)
+                    Panel(deck: session.audience, title: "عرض الجمهور", symbol: "display", commands: commands, expand: { expanded = .audience })
                 }
                 HStack {
                     JointAdvanceButton(notes: session.notes, audience: session.audience)
@@ -54,7 +57,18 @@ struct Console: View {
                 }.buttonStyle(.bordered)
                 }
             }.padding(12)
-        }.environment(\.layoutDirection, .rightToLeft)
+             .allowsHitTesting(expanded == nil)
+             .accessibilityHidden(expanded != nil)
+             .overlay {
+                 if let expanded {
+                     ExpandedSlide(deck: expanded == .notes ? session.notes : session.audience,
+                                   reader: expanded == .notes ? session.reader : nil,
+                                   close: { self.expanded = nil })
+                         .id(expanded)
+                 }
+             }
+        }.statusBarHidden(expanded != nil)
+         .environment(\.layoutDirection, .rightToLeft)
         .onAppear {
             if !setupSeen {
                 setupSeen = true
@@ -65,6 +79,8 @@ struct Console: View {
         .onChange(of: phase) { _, value in if value == .active { updateVoice() } }
         .onReceive(commands) { action in
             switch action {
+            case .expandNotes: expanded = expanded == .notes ? nil : .notes
+            case .expandAudience: expanded = expanded == .audience ? nil : .audience
             case .bothNext: Task { await Deck.advanceTogether(session.notes, session.audience) }
             case .read: session.reader.toggle(session.notes)
             case .audienceNext: Task { await session.audience.move(1) }
@@ -104,6 +120,7 @@ struct Panel: View {
     let title: String
     let symbol: String
     let commands: PassthroughSubject<RemoteAction, Never>
+    let expand: () -> Void
     var reader: SlideReader? = nil
     @State private var picking = false
     @State private var savedSlides = false
@@ -118,6 +135,9 @@ struct Panel: View {
             HStack {
                 Label(title, systemImage: symbol).font(.headline)
                 Spacer()
+                Button(action: expand) {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 44, height: 44)
+                }.disabled(deck.image == nil).accessibilityLabel("ملء الشاشة: " + title)
                 Menu {
                     Button("اختيار ملف") { picking = true }
                     Button("العروض المحفوظة") { savedSlides = true }
@@ -182,5 +202,43 @@ private struct JointAdvanceButton: View {
         Button("التالي للملفين") { Task { await Deck.advanceTogether(notes, audience) } }
             .buttonStyle(.borderedProminent)
             .disabled(!notes.canAdvance || !audience.canAdvance)
+    }
+}
+
+private struct ExpandedSlide: View {
+    @ObservedObject var deck: Deck
+    let reader: SlideReader?
+    let close: () -> Void
+    @State private var controls = true
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let image = deck.image {
+                Image(uiImage: image).resizable().scaledToFit()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .onTapGesture { controls.toggle() }
+        .accessibilityAction(named: "إظهار أو إخفاء أدوات العرض") { controls.toggle() }
+        .accessibilityAction(.escape, close)
+        .overlay(alignment: .topTrailing) {
+            if controls {
+                Button("رجوع إلى القسمين", action: close)
+                    .padding(8).background(.black.opacity(0.8), in: Capsule()).padding(8)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if controls {
+                HStack {
+                    Button("السابق") { Task { await deck.move(-1) } }.disabled(deck.busy || deck.index == 0)
+                    Text("\(deck.index + 1) / \(deck.count)").font(.caption.monospacedDigit())
+                    Button("التالي") { Task { await deck.move(1) } }.disabled(!deck.canAdvance)
+                    if let reader { ReadControl(reader: reader, deck: deck) }
+                }.padding(8).background(.black.opacity(0.8), in: Capsule())
+            }
+        }
+        .foregroundStyle(.white).tint(.white)
     }
 }

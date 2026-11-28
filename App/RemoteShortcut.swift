@@ -4,6 +4,8 @@ import UIKit
 extension RemoteAction: AppEnum {
     static var typeDisplayRepresentation: TypeDisplayRepresentation = "أمر العرض"
     static var caseDisplayRepresentations: [RemoteAction: DisplayRepresentation] = [
+        .expandNotes: "تكبير أو تصغير الملف الخاص",
+        .expandAudience: "تكبير أو تصغير معاينة الجمهور",
         .bothNext: "التالي للملفين",
         .read: "قراءة الملف الخاص / إيقاف مؤقت / استئناف",
         .audienceNext: "الشريحة التالية للجمهور",
