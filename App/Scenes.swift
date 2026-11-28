@@ -8,6 +8,11 @@ final class Session: ObservableObject {
     static let shared = Session()
     let notes = Deck()
     let audience = Deck()
+    let reader = SlideReader()
+
+    init() {
+        notes.onWillChangeSlide = { [weak self] in self?.reader.stop() }
+    }
     @Published var external = Set<String>()
     @Published var blank = false
 }
@@ -15,6 +20,16 @@ final class Session: ObservableObject {
 @MainActor
 final class PresenterHost: UIHostingController<Console> {
     private var retainedRegistration: AnyObject?
+    override var keyCommands: [UIKeyCommand]? {
+        let read = UIKeyCommand(input: UIKeyCommand.inputPageDown, modifierFlags: [], action: #selector(toggleRead))
+        read.discoverabilityTitle = "قراءة الشريحة الخاصة أو إيقافها"
+        read.wantsPriorityOverSystemBehavior = true
+        return (super.keyCommands ?? []) + [read]
+    }
+    @objc private func toggleRead() {
+        guard presentedViewController == nil, view.window?.windowScene?.activationState == .foregroundActive else { return }
+        Session.shared.reader.toggle(Session.shared.notes)
+    }
     override func viewDidLoad() {
         super.viewDidLoad()
         #if HAS_SCENE_ACCESSORY
@@ -57,6 +72,7 @@ final class PresenterScene: UIResponder, UIWindowSceneDelegate {
         let unsafe = scene.screen !== builtIn || builtIn.isCaptured || UIScreen.screens.contains { $0.mirrored === builtIn } ||
             (UIScreen.screens.count > 1 && Session.shared.external.isEmpty)
         if unsafe || scene.activationState != .foregroundActive {
+            Session.shared.reader.stop()
             cover.frame = window.bounds
             window.addSubview(cover)
         } else { cover.removeFromSuperview() }
@@ -64,6 +80,7 @@ final class PresenterScene: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidBecomeActive(_ scene: UIScene) { refresh() }
     func sceneWillResignActive(_ scene: UIScene) {
+        Session.shared.reader.stop()
         if let window { cover.frame = window.bounds; window.addSubview(cover) }
     }
     func windowScene(_ windowScene: UIWindowScene, didUpdate previousCoordinateSpace: UICoordinateSpace, interfaceOrientation previousInterfaceOrientation: UIInterfaceOrientation, traitCollection previousTraitCollection: UITraitCollection) { refresh() }

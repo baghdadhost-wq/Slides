@@ -3,18 +3,31 @@ import UniformTypeIdentifiers
 
 struct Console: View {
     @ObservedObject var session: Session
+    @State private var showingVoice = false
+    @AppStorage("arabicVoiceSetupSeen") private var setupSeen = false
+    @Environment(\.scenePhase) private var phase
+    @State private var voiceDescription = ""
+    private func updateVoice() {
+        if let voice = SlideReader.bestVoice {
+            let grade = voice.quality == .premium ? "ممتاز" : voice.quality == .enhanced ? "محسن" : "أساسي"
+            voiceDescription = "الصوت المتاح: " + voice.name + " (" + grade + ")"
+        } else { voiceDescription = "لم يُعثر على صوت عربي مثبت." }
+    }
     var body: some View {
         GeometryReader { proxy in
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text("Slides").font(.title2.bold())
+                    Button { updateVoice(); showingVoice = true } label: {
+                        Image(systemName: "waveform.circle").frame(minWidth: 36, minHeight: 36)
+                    }.accessibilityLabel("إعداد صوت القراءة")
                     Spacer()
                     Label(session.external.isEmpty ? "الشاشة غير متصلة" : "الشاشة متصلة", systemImage: "airplayvideo")
                         .font(.caption)
                 }
                 let layout = proxy.size.width > proxy.size.height ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 12))
                 layout {
-                    Panel(deck: session.notes, title: "ملفي الخاص", symbol: "lock.fill")
+                    Panel(deck: session.notes, title: "ملفي الخاص", symbol: "lock.fill", reader: session.reader)
                     Panel(deck: session.audience, title: "عرض الجمهور", symbol: "display")
                 }
                 Button {
@@ -24,6 +37,23 @@ struct Console: View {
                 }.buttonStyle(.bordered)
             }.padding(12)
         }.environment(\.layoutDirection, .rightToLeft)
+        .onAppear {
+            if !setupSeen {
+                setupSeen = true
+                updateVoice()
+                showingVoice = true
+            }
+        }
+        .onChange(of: phase) { _, value in if value == .active { updateVoice() } }
+        .sheet(isPresented: $showingVoice) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("صوت القراءة العربية").font(.title2.bold())
+                Text(voiceDescription).font(.headline)
+                Text("لأفضل جودة، افتح الإعدادات ← تسهيلات الاستخدام ← VoiceOver ← النطق، ثم اختر العربية ونزّل صوتا محسنا أو ممتازا إن توفر. يكفي تنزيله مرة واحدة ويمكن إبقاء VoiceOver متوقفا.")
+                Text("يستخدم التطبيق أعلى جودة عربية مثبتة تلقائيا. اضغط زر القراءة أو المسافة أو Page Down للبدء والإيقاف.")
+                Button("تم") { showingVoice = false }.buttonStyle(.borderedProminent)
+            }.padding().environment(\.layoutDirection, .rightToLeft)
+        }
     }
 }
 
@@ -31,6 +61,7 @@ struct Panel: View {
     @ObservedObject var deck: Deck
     let title: String
     let symbol: String
+    var reader: SlideReader? = nil
     @State private var picking = false
     @State private var enteringLink = false
     @State private var link = ""
@@ -49,6 +80,7 @@ struct Panel: View {
                 } label: { Image(systemName: "folder.badge.plus").frame(minWidth: 44, minHeight: 36) }
                     .accessibilityLabel("فتح عرض في " + title).disabled(deck.busy)
             }
+            if let reader { ReadControl(reader: reader, deck: deck) }
             ZStack {
                 Color.black
                 if let image = deck.image {

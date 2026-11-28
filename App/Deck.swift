@@ -27,6 +27,11 @@ final class PowerPoint: NSObject, WKNavigationDelegate {
         return (result as? NSNumber)?.intValue ?? 0
     }
 
+    func text(at index: Int) async throws -> String {
+        let value = try await web.callAsyncJavaScript("return await readSlideText(index)", arguments: ["index": index], in: nil, contentWorld: .page)
+        return value as? String ?? ""
+    }
+
     func image(_ index: Int) async throws -> UIImage {
         let result = try await web.callAsyncJavaScript("return await drawSlide(index)", arguments: ["index": index], in: nil, contentWorld: .page)
         guard let base64 = result as? String, let data = Data(base64Encoded: base64), let image = UIImage(data: data) else {
@@ -54,6 +59,13 @@ enum Document {
         switch self {
         case .pdf(let doc): return doc.pageCount
         case .office(_, let count): return count
+        }
+    }
+
+    func text(at index: Int) async throws -> String {
+        switch self {
+        case .pdf(let document): return document.page(at: index)?.string ?? ""
+        case .office(let renderer, _): return try await renderer.text(at: index)
         }
     }
 
@@ -129,8 +141,16 @@ final class Deck: ObservableObject {
     @Published var error: String?
     private var document: Document?
 
+    var onWillChangeSlide: (() -> Void)?
+
+    func visibleText() async throws -> String {
+        guard let document else { return "" }
+        return try await document.text(at: index)
+    }
+
     func replace(named name: String, load: () async throws -> Document) async {
         guard !busy else { return }
+        onWillChangeSlide?()
         busy = true
         defer { busy = false }
         do {
@@ -147,6 +167,7 @@ final class Deck: ObservableObject {
     func move(_ delta: Int) async {
         let target = index + delta
         guard !busy, let document, (0..<count).contains(target) else { return }
+        onWillChangeSlide?()
         busy = true
         defer { busy = false }
         do {

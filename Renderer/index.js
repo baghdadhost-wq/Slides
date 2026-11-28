@@ -13,3 +13,12 @@ window.drawSlide = async function (index) {
     await deck.renderSlide(index, canvas, Math.max(1, width));
     return canvas.toDataURL('image/png').split(',')[1];
 };
+
+window.readSlideText = async function (index) {
+    const slide = await deck.extractSlide(index);
+    return [
+        ...slide.textShapes.map(shape => shape.text),
+        ...slide.tables.map(table => table.text),
+        ...slide.charts.map(chart => [...chart.seriesNames, ...chart.categories].join('، '))
+    ].filter(Boolean).join('\n');
+};
