@@ -27,7 +27,7 @@ enum RemoteAction: String, CaseIterable {
 
 struct RemoteKey: Codable, Equatable {
     let code: Int
-    var modifiers: UInt = 0
+    var modifiers: Int = 0
     let label: String
 
     init(code: Int, label: String) {
@@ -57,7 +57,6 @@ struct RemoteKey: Codable, Equatable {
 final class RemoteBindings: ObservableObject {
     @Published private(set) var keys: [String: [RemoteKey]]
     @Published var learning: RemoteAction?
-    let commands = PassthroughSubject<RemoteAction, Never>()
     private let storage = "Slides.remoteBindings.v1"
 
     init() {
@@ -123,6 +122,7 @@ final class RemoteBindings: ObservableObject {
 // Intercept HID events at the presenter window, including the learning sheet.
 // Unassigned keys and normal typing in presented editors keep their usual behavior.
 final class PresenterWindow: UIWindow {
+    let commands = PassthroughSubject<RemoteAction, Never>()
     var allowsRemote = false { didSet { if !allowsRemote { held.removeAll() } } }
     private var held = Set<Int>()
     func handle(_ input: RemoteKey) -> Bool {
@@ -131,7 +131,7 @@ final class PresenterWindow: UIWindow {
         if let action = remote.learning {
             remote.assign(input, to: action)
         } else if rootViewController?.presentedViewController == nil, let action = remote.action(for: input) {
-            remote.commands.send(action)
+            commands.send(action)
         } else { return false }
         return true
     }

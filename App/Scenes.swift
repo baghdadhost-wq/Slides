@@ -50,7 +50,7 @@ final class PresenterScene: UIResponder, UIWindowSceneDelegate {
         self.window = window
         cover.backgroundColor = .black
         cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        window.rootViewController = PresenterHost(rootView: Console(session: .shared))
+        window.rootViewController = PresenterHost(rootView: Console(session: .shared, commands: window.commands))
         for name in [UIScreen.capturedDidChangeNotification, UIScreen.didConnectNotification, UIScreen.didDisconnectNotification, UIScreen.modeDidChangeNotification, Notification.Name("SlidesOutputChanged")] {
             NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: name, object: nil)
         }

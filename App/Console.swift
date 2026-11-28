@@ -1,8 +1,10 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import Combine
 
 struct Console: View {
     @ObservedObject var session: Session
+    let commands: PassthroughSubject<RemoteAction, Never>
     @State private var showingRemote = false
     @State private var showingVoice = false
     @AppStorage("arabicVoiceSetupSeen") private var setupSeen = false
@@ -31,8 +33,8 @@ struct Console: View {
                 }
                 let layout = proxy.size.width > proxy.size.height ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 12))
                 layout {
-                    Panel(deck: session.notes, title: "ملفي الخاص", symbol: "lock.fill", reader: session.reader)
-                    Panel(deck: session.audience, title: "عرض الجمهور", symbol: "display")
+                    Panel(deck: session.notes, title: "ملفي الخاص", symbol: "lock.fill", commands: commands, reader: session.reader)
+                    Panel(deck: session.audience, title: "عرض الجمهور", symbol: "display", commands: commands)
                 }
                 Button {
                     session.blank.toggle()
@@ -49,7 +51,7 @@ struct Console: View {
             }
         }
         .onChange(of: phase) { _, value in if value == .active { updateVoice() } }
-        .onReceive(session.remote.commands) { action in
+        .onReceive(commands) { action in
             switch action {
             case .read: session.reader.toggle(session.notes)
             case .audienceNext: Task { await session.audience.move(1) }
@@ -79,6 +81,7 @@ struct Panel: View {
     @ObservedObject var deck: Deck
     let title: String
     let symbol: String
+    let commands: PassthroughSubject<RemoteAction, Never>
     var reader: SlideReader? = nil
     @State private var picking = false
     @State private var enteringLink = false
@@ -122,7 +125,7 @@ struct Panel: View {
             }
         }.padding(8).frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-            .onReceive(Session.shared.remote.commands) { action in
+            .onReceive(commands) { action in
                 guard !deck.busy else { return }
                 switch (reader != nil, action) {
                 case (true, .openNotes), (false, .openAudience): picking = true
