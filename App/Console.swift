@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 struct Console: View {
     @ObservedObject var session: Session
+    @State private var showingRemote = false
     @State private var showingVoice = false
     @AppStorage("arabicVoiceSetupSeen") private var setupSeen = false
     @Environment(\.scenePhase) private var phase
@@ -21,6 +22,9 @@ struct Console: View {
                     Button { updateVoice(); showingVoice = true } label: {
                         Image(systemName: "waveform.circle").frame(minWidth: 36, minHeight: 36)
                     }.accessibilityLabel("إعداد صوت القراءة")
+                    Button { showingRemote = true } label: {
+                        Image(systemName: "keyboard").frame(minWidth: 36, minHeight: 36)
+                    }.accessibilityLabel("تخصيص أزرار الريموت")
                     Spacer()
                     Label(session.external.isEmpty ? "الشاشة غير متصلة" : "الشاشة متصلة", systemImage: "airplayvideo")
                         .font(.caption)
@@ -45,12 +49,26 @@ struct Console: View {
             }
         }
         .onChange(of: phase) { _, value in if value == .active { updateVoice() } }
+        .onReceive(session.remote.commands) { action in
+            switch action {
+            case .read: session.reader.toggle(session.notes)
+            case .audienceNext: Task { await session.audience.move(1) }
+            case .audiencePrevious: Task { await session.audience.move(-1) }
+            case .notesNext: Task { await session.notes.move(1) }
+            case .notesPrevious: Task { await session.notes.move(-1) }
+            case .blank: session.blank.toggle()
+            case .voice: updateVoice(); showingVoice = true
+            case .settings: showingRemote = true
+            default: break // File and link pickers are owned by their respective panels.
+            }
+        }
+        .sheet(isPresented: $showingRemote) { RemoteSetup(bindings: session.remote) }
         .sheet(isPresented: $showingVoice) {
             VStack(alignment: .leading, spacing: 16) {
                 Text("صوت القراءة العربية").font(.title2.bold())
                 Text(voiceDescription).font(.headline)
                 Text("لأفضل جودة، افتح الإعدادات ← تسهيلات الاستخدام ← VoiceOver ← النطق، ثم اختر العربية ونزّل صوتا محسنا أو ممتازا إن توفر. يكفي تنزيله مرة واحدة ويمكن إبقاء VoiceOver متوقفا.")
-                Text("يستخدم التطبيق أعلى جودة عربية مثبتة تلقائيا. اضغط زر القراءة أو المسافة أو Page Down للبدء والإيقاف.")
+                Text("يستخدم التطبيق أعلى جودة عربية مثبتة تلقائيا. اضغط زر القراءة أو زر الريموت المخصص للإيقاف المؤقت والاستئناف.")
                 Button("تم") { showingVoice = false }.buttonStyle(.borderedProminent)
             }.padding().environment(\.layoutDirection, .rightToLeft)
         }
@@ -92,18 +110,26 @@ struct Panel: View {
             }.clipShape(RoundedRectangle(cornerRadius: 8))
             HStack {
                 Button { Task { await deck.move(-1) } } label: {
-                    Image(systemName: "chevron.forward").frame(minWidth: 40, minHeight: 34)
+                    Text("السابق").frame(minWidth: 44, minHeight: 40)
                 }.disabled(deck.index == 0 || deck.busy).accessibilityLabel("الشريحة السابقة")
                 VStack(spacing: 1) {
                     if !deck.name.isEmpty { Text(deck.name).lineLimit(1).font(.caption2) }
                     Text(deck.count == 0 ? "—" : "شريحة \(deck.index + 1) من \(deck.count)").font(.caption.monospacedDigit())
                 }.frame(maxWidth: .infinity)
                 Button { Task { await deck.move(1) } } label: {
-                    Image(systemName: "chevron.backward").frame(minWidth: 40, minHeight: 34)
+                    Text("التالي").frame(minWidth: 44, minHeight: 40)
                 }.disabled(deck.index + 1 >= deck.count || deck.busy).accessibilityLabel("الشريحة التالية")
             }
         }.padding(8).frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+            .onReceive(Session.shared.remote.commands) { action in
+                guard !deck.busy else { return }
+                switch (reader != nil, action) {
+                case (true, .openNotes), (false, .openAudience): picking = true
+                case (true, .linkNotes), (false, .linkAudience): link = ""; enteringLink = true
+                default: break
+                }
+            }
             .fileImporter(isPresented: $picking, allowedContentTypes: formats) { result in
                 switch result {
                 case .success(let url): Task { await deck.replace(named: url.lastPathComponent) { try await Document.local(url) } }

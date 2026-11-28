@@ -9,8 +9,10 @@ final class Session: ObservableObject {
     let notes = Deck()
     let audience = Deck()
     let reader = SlideReader()
+    let remote = RemoteBindings()
 
     init() {
+        remote.attachControllers()
         notes.onWillChangeSlide = { [weak self] in self?.reader.stop() }
     }
     @Published var external = Set<String>()
@@ -20,16 +22,6 @@ final class Session: ObservableObject {
 @MainActor
 final class PresenterHost: UIHostingController<Console> {
     private var retainedRegistration: AnyObject?
-    override var keyCommands: [UIKeyCommand]? {
-        let read = UIKeyCommand(input: UIKeyCommand.inputPageDown, modifierFlags: [], action: #selector(toggleRead))
-        read.discoverabilityTitle = "قراءة الشريحة الخاصة أو إيقافها"
-        read.wantsPriorityOverSystemBehavior = true
-        return (super.keyCommands ?? []) + [read]
-    }
-    @objc private func toggleRead() {
-        guard presentedViewController == nil, view.window?.windowScene?.activationState == .foregroundActive else { return }
-        Session.shared.reader.toggle(Session.shared.notes)
-    }
     override func viewDidLoad() {
         super.viewDidLoad()
         #if HAS_SCENE_ACCESSORY
@@ -54,7 +46,7 @@ final class PresenterScene: UIResponder, UIWindowSceneDelegate {
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
-        let window = UIWindow(windowScene: scene)
+        let window = PresenterWindow(windowScene: scene)
         self.window = window
         cover.backgroundColor = .black
         cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -73,14 +65,16 @@ final class PresenterScene: UIResponder, UIWindowSceneDelegate {
             (UIScreen.screens.count > 1 && Session.shared.external.isEmpty)
         if unsafe || scene.activationState != .foregroundActive {
             Session.shared.reader.stop()
+            (window as? PresenterWindow)?.allowsRemote = false
             cover.frame = window.bounds
             window.addSubview(cover)
-        } else { cover.removeFromSuperview() }
+        } else { cover.removeFromSuperview(); (window as? PresenterWindow)?.allowsRemote = true }
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) { refresh() }
     func sceneWillResignActive(_ scene: UIScene) {
         Session.shared.reader.stop()
+        (window as? PresenterWindow)?.allowsRemote = false
         if let window { cover.frame = window.bounds; window.addSubview(cover) }
     }
     func windowScene(_ windowScene: UIWindowScene, didUpdate previousCoordinateSpace: UICoordinateSpace, interfaceOrientation previousInterfaceOrientation: UIInterfaceOrientation, traitCollection previousTraitCollection: UITraitCollection) { refresh() }

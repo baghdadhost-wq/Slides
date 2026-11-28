@@ -5,6 +5,7 @@ import Vision
 @MainActor
 final class SlideReader: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     @Published private(set) var active = false
+    @Published private(set) var paused = false
     private let synthesizer = AVSpeechSynthesizer()
     private var preparation: Task<Void, Never>?
     private var current: AVSpeechUtterance?
@@ -33,7 +34,24 @@ final class SlideReader: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     }
 
     func toggle(_ deck: Deck) {
-        if active { stop(); return }
+        if active {
+            if current != nil && synthesizer.pauseSpeaking(at: .immediate) {
+                paused = true
+                active = false
+            } else if current == nil { stop() }
+            return
+        }
+        if paused {
+            guard localOutput else {
+                deck.error = "اختر سماعة رأس أو مكبر الجهاز قبل استئناف القراءة."
+                return
+            }
+            if synthesizer.continueSpeaking() {
+                paused = false
+                active = true
+            }
+            return
+        }
         guard !deck.busy, let image = deck.image else { return }
         active = true
         preparation = Task {
@@ -77,12 +95,13 @@ final class SlideReader: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         preparation?.cancel()
         preparation = nil
         current = nil
-        if synthesizer.isSpeaking { synthesizer.stopSpeaking(at: .immediate) }
+        if synthesizer.isSpeaking || synthesizer.isPaused { synthesizer.stopSpeaking(at: .immediate) }
         finish()
     }
 
     private func finish() {
         current = nil
+        paused = false
         active = false
         if ownsAudioSession {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -93,7 +112,7 @@ final class SlideReader: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     @objc private func routeChanged(_ note: Notification) {
         let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
         Task { @MainActor in
-            if self.active && (reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue || !self.localOutput) { self.stop() }
+            if (self.active || self.paused) && (reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue || !self.localOutput) { self.stop() }
         }
     }
 
@@ -119,10 +138,9 @@ struct ReadControl: View {
         Button {
             reader.toggle(deck)
         } label: {
-            Label(reader.active ? "إيقاف القراءة" : "قراءة الشريحة", systemImage: reader.active ? "stop.fill" : "speaker.wave.2.fill")
+            Label(reader.active ? "إيقاف مؤقت" : (reader.paused ? "استئناف القراءة" : "قراءة الشريحة"), systemImage: reader.active ? "pause.fill" : "speaker.wave.2.fill")
         }
         .buttonStyle(.bordered)
         .disabled(deck.image == nil || deck.busy)
-        .keyboardShortcut(.space, modifiers: [])
     }
 }
