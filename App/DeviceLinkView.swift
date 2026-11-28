@@ -7,6 +7,7 @@ struct DeviceLinkView: View {
     @State private var radio = DeviceLink.Radio.wifi
     @State private var code = ""
     @State private var editing = false
+    @State private var showingPhysical = false
     @AppStorage("Slides.RemotePanel.v1") private var layout = "audienceNext,audiencePrevious,read,blank,notesNext,notesPrevious"
     private var buttons: [RemoteAction] {
         layout.split(separator: ",").compactMap { RemoteAction(rawValue: String($0)) }
@@ -72,10 +73,18 @@ struct DeviceLinkView: View {
                         Button(editing ? "حفظ الأزرار" : "تخصيص الأزرار") { editing.toggle() }
                     }
                 }
+                if companion || link.mode == .remote {
+                    Section("الأزرار الفعلية") {
+                        Button("تخصيص أزرار لوحة المفاتيح أو يد التحكم") { link.editingPhysicalControls = true; showingPhysical = true }
+                        Text("على الآيفون، أنشئ اختصارا بإجراء «إرسال أمر عرض» من Slides Remote واختر وظيفته. اربط الاختصار بزر الإجراءات إذا كان جهازك يدعمه، أو بالنقر الخلفي من إعدادات تسهيلات الاستخدام.")
+                            .font(.footnote)
+                    }
+                }
                 if link.mode != .idle {
                     Button("إنهاء الاتصال", role: .destructive) { link.stop(); editing = false }
                 }
             }
+            .sheet(isPresented: $showingPhysical, onDismiss: { link.editingPhysicalControls = false }) { RemoteSetup(bindings: Session.shared.remote) }
             .navigationTitle(companion ? "Slides Remote" : "ربط جهاز ثان")
             .toolbar { if !companion { Button("تم") { dismiss() } } }
         }.environment(\.layoutDirection, .rightToLeft)

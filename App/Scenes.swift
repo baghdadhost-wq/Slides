@@ -49,6 +49,7 @@ final class PresenterScene: UIResponder, UIWindowSceneDelegate {
         guard let scene = scene as? UIWindowScene else { return }
         let window = PresenterWindow(windowScene: scene)
         self.window = window
+        window.outgoingLink = link
         cover.backgroundColor = .black
         cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         let companion = Bundle.main.object(forInfoDictionaryKey: "SlidesMode") as? String == "remote"

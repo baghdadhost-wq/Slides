@@ -14,6 +14,7 @@ final class DeviceLink: NSObject, ObservableObject {
     @Published private(set) var hosts: [String: String] = [:]
     @Published private(set) var pin = ""
     @Published private(set) var busy = false
+    var editingPhysicalControls = false
     var perform: ((RemoteAction) -> Bool)?
     private var failures = 0
     private var enteredPIN = ""
@@ -82,17 +83,19 @@ final class DeviceLink: NSObject, ObservableObject {
             central?.connect(peripheral)
         } else { fail("اختفَى جهاز العرض. أعد البحث.") }
     }
-    func send(_ action: RemoteAction) {
-        guard connected, mode == .remote, !busy else { return }
+    @discardableResult
+    func send(_ action: RemoteAction) -> Bool {
+        guard connected, mode == .remote, !busy else { return false }
         let data = Data(action.rawValue.utf8)
         if let mc, let selected {
             do { try mc.send(data, toPeers: [selected], with: .reliable) }
-            catch { fail("تعذر إرسال الأمر. أعد الاتصال.") }
+            catch { fail("تعذر إرسال الأمر. أعد الاتصال."); return false }
         } else if let device, let channel {
             busy = true
             device.writeValue(data, for: channel, type: .withResponse)
             armTimer()
-        }
+        } else { return false }
+        return true
     }
     private func valid(_ candidate: String) -> Bool {
         if candidate == pin { failures = 0; return true }

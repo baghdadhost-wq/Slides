@@ -123,6 +123,7 @@ final class RemoteBindings: ObservableObject {
 // Unassigned keys and normal typing in presented editors keep their usual behavior.
 final class PresenterWindow: UIWindow {
     let commands = PassthroughSubject<RemoteAction, Never>()
+    weak var outgoingLink: DeviceLink?
     var allowsRemote = false { didSet { if !allowsRemote { held.removeAll() } } }
     private var held = Set<Int>()
     func handle(_ input: RemoteKey) -> Bool {
@@ -130,7 +131,10 @@ final class PresenterWindow: UIWindow {
         let remote = Session.shared.remote
         if let action = remote.learning {
             remote.assign(input, to: action)
-        } else if rootViewController?.presentedViewController == nil, let action = remote.action(for: input) {
+        } else if let link = outgoingLink, link.mode == .remote {
+            guard link.connected, !link.editingPhysicalControls, let action = remote.action(for: input) else { return false }
+            _ = link.send(action)
+        } else if Bundle.main.object(forInfoDictionaryKey: "SlidesMode") as? String != "remote", rootViewController?.presentedViewController == nil, let action = remote.action(for: input) {
             commands.send(action)
         } else { return false }
         return true
