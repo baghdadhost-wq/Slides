@@ -1,8 +1,17 @@
 diff --git a/node_modules/pptx-browser/src/render.js b/node_modules/pptx-browser/src/render.js
-index 8d0e215..c89885f 100644
+index 8d0e215..6ef103c 100644
 --- a/node_modules/pptx-browser/src/render.js
 +++ b/node_modules/pptx-browser/src/render.js
-@@ -591,7 +591,9 @@ export async function renderTextBody(ctx, txBody, bx, by, bw, bh, scale, themeCo
+@@ -583,6 +583,8 @@ export async function renderTextBody(ctx, txBody, bx, by, bw, bh, scale, themeCo
+     return fallback;
+   }
+ 
++  const fontRef = g1(g1(txBody.parentElement, 'style'), 'fontRef');
++  const shapeColor = resolveColorElement(findFirstColorChild(fontRef), themeColors);
+   const paragraphs = gtn(txBody, 'p');
+ 
+   // First pass: build layout (lines, positions) so we can apply vertical alignment
+@@ -591,7 +593,9 @@ export async function renderTextBody(ctx, txBody, bx, by, bw, bh, scale, themeCo
  
    for (const para of paragraphs) {
      const pPr = g1(para, 'pPr');
@@ -13,7 +22,7 @@ index 8d0e215..c89885f 100644
      const lvl = attrInt(pPr, 'lvl', 0);
      const marL = attrInt(pPr, 'marL', 0) * scale;
      const indent = attrInt(pPr, 'indent', 0) * scale;
-@@ -603,7 +605,6 @@ export async function renderTextBody(ctx, txBody, bx, by, bw, bh, scale, themeCo
+@@ -603,7 +607,6 @@ export async function renderTextBody(ctx, txBody, bx, by, bw, bh, scale, themeCo
      const spcBef = g1(pPr, 'spcBef');
      const spcAft = g1(pPr, 'spcAft');
      const lnSpc = g1(pPr, 'lnSpc');
@@ -21,7 +30,18 @@ index 8d0e215..c89885f 100644
  
      // Default font size: lstStyle (lowest) → pPr defRPr (higher) → run rPr (highest)
      let paraDefSz = defaultFontSz;
-@@ -718,7 +719,7 @@ export async function renderTextBody(ctx, txBody, bx, by, bw, bh, scale, themeCo
+@@ -673,7 +676,9 @@ export async function renderTextBody(ctx, txBody, bx, by, bw, bh, scale, themeCo
+       const szPx = fontInfo.szPx;
+       if (szPx > maxSzPx) maxSzPx = szPx;
+ 
+-      const color = getRunColorInherited(rPr, defRPr, themeColors);
++      const level = g1(lstStyle, 'lvl' + (lvl + 1) + 'pPr');
++      const levelColor = getRunColorInherited(g1(level, 'defRPr'), g1(g1(lstStyle, 'defPPr'), 'defRPr'), themeColors);
++      const color = getRunColorInherited(rPr, defRPr, themeColors) || levelColor || (shapeColor && colorToCss(shapeColor));
+       const underline = resolveRPrAttr(rPr, defRPr, 'u', 'none') !== 'none';
+       const strikethrough = resolveRPrAttr(rPr, defRPr, 'strike', 'noStrike') !== 'noStrike';
+       const baseline = parseInt(resolveRPrAttr(rPr, defRPr, 'baseline', '0'), 10);
+@@ -718,7 +723,7 @@ export async function renderTextBody(ctx, txBody, bx, by, bw, bh, scale, themeCo
      }
  
      const lnSpcPx = lnSpc ? computeLineHeight(lnSpc, paraDefSz * 127 * scale * fontScaleAttr, scale) : null;
@@ -30,7 +50,7 @@ index 8d0e215..c89885f 100644
  
      for (const line of paraLines) {
        totalHeight += spaceBefore + (lnSpcPx || line.maxSzPx * 1.2) + spaceAfter;
-@@ -866,8 +867,22 @@ export async function renderTextBody(ctx, txBody, bx, by, bw, bh, scale, themeCo
+@@ -866,10 +871,24 @@ export async function renderTextBody(ctx, txBody, bx, by, bw, bh, scale, themeCo
          return sw;
        };
  
@@ -52,9 +72,12 @@ index 8d0e215..c89885f 100644
 -      for (const run of runs) {
 +      for (const run of paintRuns) {
          const c = run.color;
-         ctx.fillStyle = c ? colorToCss(c) : '#000000';
+-        ctx.fillStyle = c ? colorToCss(c) : '#000000';
++        ctx.fillStyle = c || '#000000';
  
-@@ -902,6 +917,7 @@ export async function renderTextBody(ctx, txBody, bx, by, bw, bh, scale, themeCo
+         // Superscript / subscript: smaller font + vertical offset
+         let drawY = baseline;
+@@ -902,6 +921,7 @@ export async function renderTextBody(ctx, txBody, bx, by, bw, bh, scale, themeCo
          }
        }
  

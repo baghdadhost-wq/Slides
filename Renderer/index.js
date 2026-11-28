@@ -1,3 +1,4 @@
+import { protectSlideText } from './contrast.js';
 import PptxRenderer from 'pptx-browser';
 
 const deck = new PptxRenderer();
@@ -8,6 +9,7 @@ window.openDeck = async function (base64) {
 };
 window.drawSlide = async function (index) {
     const canvas = document.createElement('canvas');
+    protectSlideText(canvas);
     const {cx, cy} = deck.slideSize;
     const width = Math.min(1920, Math.round(1920 * cx / cy));
     await deck.renderSlide(index, canvas, Math.max(1, width));
