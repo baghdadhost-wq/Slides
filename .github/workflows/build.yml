@@ -18,3 +18,14 @@ jobs:
         with:
           name: Slides-unsigned
           path: Slides-unsigned.ipa
+      - name: Build standalone Slides Remote
+        run: |
+          xcodebuild -project Slides.xcodeproj -target Slides -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO PRODUCT_NAME=SlidesRemote PRODUCT_BUNDLE_IDENTIFIER=com.baghdadhost.slides.remote SLIDES_MODE=remote SLIDES_DISPLAY_NAME="Slides Remote" CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/companion"
+          mkdir -p RemotePackage/Payload
+          cp -R "$RUNNER_TEMP/companion/SlidesRemote.app" RemotePackage/Payload/
+          cd RemotePackage
+          zip -qr SlidesRemote-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SlidesRemote-unsigned
+          path: RemotePackage/SlidesRemote-unsigned.ipa

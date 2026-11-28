@@ -5,6 +5,8 @@ import Combine
 struct Console: View {
     @ObservedObject var session: Session
     let commands: PassthroughSubject<RemoteAction, Never>
+    @ObservedObject var link: DeviceLink
+    @State private var showingLink = false
     @State private var showingRemote = false
     @State private var showingVoice = false
     @AppStorage("arabicVoiceSetupSeen") private var setupSeen = false
@@ -27,6 +29,9 @@ struct Console: View {
                     Button { showingRemote = true } label: {
                         Image(systemName: "keyboard").frame(minWidth: 36, minHeight: 36)
                     }.accessibilityLabel("تخصيص أزرار الريموت")
+                    Button { showingLink = true } label: {
+                        Image(systemName: "iphone.radiowaves.left.and.right").frame(minWidth: 36, minHeight: 36)
+                    }.accessibilityLabel("ربط جهاز ثان")
                     Spacer()
                     Label(session.external.isEmpty ? "الشاشة غير متصلة" : "الشاشة متصلة", systemImage: "airplayvideo")
                         .font(.caption)
@@ -64,6 +69,7 @@ struct Console: View {
             default: break // File and link pickers are owned by their respective panels.
             }
         }
+        .sheet(isPresented: $showingLink) { DeviceLinkView(link: link, companion: false) }
         .sheet(isPresented: $showingRemote) { RemoteSetup(bindings: session.remote) }
         .sheet(isPresented: $showingVoice) {
             VStack(alignment: .leading, spacing: 16) {

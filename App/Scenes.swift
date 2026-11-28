@@ -43,6 +43,7 @@ final class PresenterHost: UIHostingController<Console> {
 final class PresenterScene: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
     private let cover = UIView()
+    private let link = DeviceLink()
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
@@ -50,7 +51,17 @@ final class PresenterScene: UIResponder, UIWindowSceneDelegate {
         self.window = window
         cover.backgroundColor = .black
         cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        window.rootViewController = PresenterHost(rootView: Console(session: .shared, commands: window.commands))
+        let companion = Bundle.main.object(forInfoDictionaryKey: "SlidesMode") as? String == "remote"
+        if companion {
+            window.rootViewController = UIHostingController(rootView: DeviceLinkView(link: link, companion: true))
+        } else {
+            window.rootViewController = PresenterHost(rootView: Console(session: .shared, commands: window.commands, link: link))
+            link.perform = { [weak window] action in
+                guard let window, window.allowsRemote, window.rootViewController?.presentedViewController == nil else { return false }
+                window.commands.send(action)
+                return true
+            }
+        }
         for name in [UIScreen.capturedDidChangeNotification, UIScreen.didConnectNotification, UIScreen.didDisconnectNotification, UIScreen.modeDidChangeNotification, Notification.Name("SlidesOutputChanged")] {
             NotificationCenter.default.addObserver(self, selector: #selector(refresh), name: name, object: nil)
         }
@@ -78,7 +89,8 @@ final class PresenterScene: UIResponder, UIWindowSceneDelegate {
         if let window { cover.frame = window.bounds; window.addSubview(cover) }
     }
     func windowScene(_ windowScene: UIWindowScene, didUpdate previousCoordinateSpace: UICoordinateSpace, interfaceOrientation previousInterfaceOrientation: UIInterfaceOrientation, traitCollection previousTraitCollection: UITraitCollection) { refresh() }
-    func sceneDidDisconnect(_ scene: UIScene) { NotificationCenter.default.removeObserver(self) }
+    func sceneDidEnterBackground(_ scene: UIScene) { if link.mode != .idle { link.stop() } }
+    func sceneDidDisconnect(_ scene: UIScene) { link.stop(); NotificationCenter.default.removeObserver(self) }
 }
 
 final class AudienceScene: UIResponder, UIWindowSceneDelegate {
