@@ -35,6 +35,25 @@ final class DeviceLink: NSObject, ObservableObject {
     private var subscribed = Set<UUID>()
     private var timeout: DispatchWorkItem?
 
+    private var writeConfirmation: CheckedContinuation<Bool, Never>?
+    var canControlWhileLocked: Bool { mode == .remote && connected && radio == .bluetooth }
+
+    @MainActor
+    func sendFromShortcut(_ action: RemoteAction) async -> Bool {
+        guard canControlWhileLocked else { return send(action) }
+        guard !busy, writeConfirmation == nil else { return false }
+        return await withCheckedContinuation { continuation in
+            writeConfirmation = continuation
+            if !send(action) { completeWrite(false) }
+        }
+    }
+
+    private func completeWrite(_ success: Bool) {
+        let pending = writeConfirmation
+        writeConfirmation = nil
+        pending?.resume(returning: success)
+    }
+
     func start(_ mode: Mode, radio: Radio) {
         stop()
         self.mode = mode
@@ -59,6 +78,7 @@ final class DeviceLink: NSObject, ObservableObject {
         }
     }
     func stop() {
+        completeWrite(false)
         cancelTimer()
         advertiser?.stopAdvertisingPeer(); browser?.stopBrowsingForPeers()
         mc?.disconnect()
@@ -213,6 +233,7 @@ extension DeviceLink: CBCentralManagerDelegate, CBPeripheralDelegate, CBPeripher
     }
     func centralManager(_ manager: CBCentralManager, didConnect peripheral: CBPeripheral) {
         guard central === manager, device === peripheral else { return }
+        manager.stopScan()
         peripheral.discoverServices([serviceID])
     }
     func centralManager(_ manager: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
@@ -243,5 +264,6 @@ extension DeviceLink: CBCentralManagerDelegate, CBPeripheralDelegate, CBPeripher
             if connected { busy = false; status = "تعذر تنفيذ الأمر على جهاز العرض." }
             else { fail("تعذر الاقتران. تحقق من الرمز. " + error.localizedDescription) }
         } else { ready() }
+        completeWrite(error == nil)
     }
 }

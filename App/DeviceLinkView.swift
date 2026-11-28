@@ -75,6 +75,7 @@ struct DeviceLinkView: View {
                 }
                 if companion || link.mode == .remote {
                     Section("الأزرار الفعلية") {
+                        Text("للتحكم بعد قفل الشاشة، اتصل أولا عبر Bluetooth ثم شغّل اختصار إرسال أمر عرض من زر الإجراءات على آيفون يدعمه.").font(.footnote)
                         Button("تخصيص أزرار لوحة المفاتيح أو يد التحكم") { link.editingPhysicalControls = true; showingPhysical = true }
                         Text("على الآيفون، أنشئ اختصارا بإجراء «إرسال أمر عرض» من Slides Remote واختر وظيفته. اربط الاختصار بزر الإجراءات إذا كان جهازك يدعمه، أو بالنقر الخلفي من إعدادات تسهيلات الاستخدام.")
                             .font(.footnote)

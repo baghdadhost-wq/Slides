@@ -42,6 +42,13 @@ final class PresenterHost: UIHostingController<Console> {
 
 final class PresenterScene: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
+    private static var activePresenterScenes = Set<String>()
+    private func updateDisplayPower(_ scene: UIScene, active: Bool) {
+        guard Bundle.main.object(forInfoDictionaryKey: "SlidesMode") as? String != "remote" else { return }
+        let id = scene.session.persistentIdentifier
+        if active { Self.activePresenterScenes.insert(id) } else { Self.activePresenterScenes.remove(id) }
+        UIApplication.shared.isIdleTimerDisabled = !Self.activePresenterScenes.isEmpty
+    }
     private let cover = UIView()
     private let link = DeviceLink()
 
@@ -83,15 +90,18 @@ final class PresenterScene: UIResponder, UIWindowSceneDelegate {
         } else { cover.removeFromSuperview(); (window as? PresenterWindow)?.allowsRemote = true }
     }
 
-    func sceneDidBecomeActive(_ scene: UIScene) { refresh() }
+    func sceneDidBecomeActive(_ scene: UIScene) { updateDisplayPower(scene, active: true); refresh() }
     func sceneWillResignActive(_ scene: UIScene) {
+        updateDisplayPower(scene, active: false)
         Session.shared.reader.stop()
         (window as? PresenterWindow)?.allowsRemote = false
         if let window { cover.frame = window.bounds; window.addSubview(cover) }
     }
     func windowScene(_ windowScene: UIWindowScene, didUpdate previousCoordinateSpace: UICoordinateSpace, interfaceOrientation previousInterfaceOrientation: UIInterfaceOrientation, traitCollection previousTraitCollection: UITraitCollection) { refresh() }
-    func sceneDidEnterBackground(_ scene: UIScene) { if link.mode != .idle { link.stop() } }
-    func sceneDidDisconnect(_ scene: UIScene) { link.stop(); NotificationCenter.default.removeObserver(self) }
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        if !link.canControlWhileLocked && link.mode != .idle { link.stop() }
+    }
+    func sceneDidDisconnect(_ scene: UIScene) { updateDisplayPower(scene, active: false); link.stop(); NotificationCenter.default.removeObserver(self) }
 }
 
 final class AudienceScene: UIResponder, UIWindowSceneDelegate {
