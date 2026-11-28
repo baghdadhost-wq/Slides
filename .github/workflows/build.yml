@@ -1,0 +1,20 @@
+name: Build Slides
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  ios:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build for iPhone and iPad
+        run: xcodebuild -project Slides.xcodeproj -target Slides -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/build"
+      - name: Package unsigned app
+        run: |
+          mkdir Payload
+          cp -R "$RUNNER_TEMP/build/Slides.app" Payload/
+          zip -qr Slides-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Slides-unsigned
+          path: Slides-unsigned.ipa

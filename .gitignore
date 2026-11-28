@@ -1,0 +1,4 @@
+node_modules/
+DerivedData/
+xcuserdata/
+.DS_Store
