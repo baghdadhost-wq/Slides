@@ -331,100 +331,103 @@ private enum GlassesSource: String, CaseIterable {
     case audience = "عرض الجمهور"
 }
 
-// Optional transport to the OpenEvenSdk iOS bridge on a separate trusted LAN device.
-// It accepts PNGs at POST /image; the bridge handles the G2 BLE protocol and tiling.
-// Do not follow redirects or send private slides to public IPs.
-private final class GlassesNoRedirect: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest,
-                    completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
-}
-
+// Direct Bluetooth transport: no server, HTTP, Wi-Fi or companion app.
 @MainActor
 private final class GlassesBridge: ObservableObject {
     @Published var source: GlassesSource = .notes
     @Published var mode: GlassesMode = .text
-    @Published var host = ""
-    @Published var enabled = false
+    @Published private(set) var enabled = false
     @Published private(set) var status = "غير متصل"
+    private var connection: G2Connection?
+    private var observation: AnyCancellable?
+    private var newest: Data?
     private var pending: Data?
     private var worker: Task<Void, Never>?
-    private var activeURL: URL?
-    private let client: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 15
-        config.timeoutIntervalForResource = 20
-        return URLSession(configuration: config, delegate: GlassesNoRedirect(), delegateQueue: nil)
-    }()
-
-    private var endpoint: URL? {
-        let address = host.trimmingCharacters(in: .whitespacesAndNewlines)
-        let parts = address.split(separator: ".", omittingEmptySubsequences: false)
-        let octets = parts.compactMap { UInt8($0) }
-        guard parts.count == 4, octets.count == 4,
-              zip(parts, octets).allSatisfy({ String($0.0) == String($0.1) }) else { return nil }
-        guard octets[0] == 10 ||
-            (octets[0] == 172 && (16...31).contains(octets[1])) ||
-            (octets[0] == 192 && octets[1] == 168) else { return nil }
-        return URL(string: "http://\(address):8080/image")
-    }
+    private var generation = UUID()
 
     func start() -> Bool {
-        guard let endpoint else {
-            status = "أدخل عنوان IPv4 محليا صالحا للجهاز الوسيط."
-            return false
-        }
-        activeURL = endpoint
+        guard !enabled else { return true }
+        generation = UUID()
+        let token = generation
+        let g2 = G2Connection()
+        connection = g2
         enabled = true
-        status = "جاهز للإرسال إلى الوسيط"
+        status = "جار البحث عن النظارة..."
+        observation = g2.$status.sink { [weak self, weak g2] value in
+            Task { @MainActor in
+                guard let self, let g2, self.generation == token, self.enabled else { return }
+                switch value {
+                case .scanning: self.status = "جار البحث عن G2..."
+                case .connecting: self.status = "جار ربط جانبي النظارة..."
+                case .authenticating: self.status = "جار تهيئة الاتصال..."
+                case .ready:
+                    self.status = "النظارة متصلة"
+                    self.pending = self.newest
+                    self.drain()
+                case .error:
+                    self.stop()
+                    self.status = "تعذر الاتصال: " + g2.detail
+                case .disconnected:
+                    self.status = "الاتصال منقطع"
+                }
+            }
+        }
+        g2.connect()
         return true
     }
 
     func stop() {
+        generation = UUID()
         enabled = false
-        activeURL = nil
+        observation?.cancel()
+        observation = nil
+        newest = nil
         pending = nil
         worker?.cancel()
+        worker = nil
+        connection?.disconnect()
+        connection = nil
         status = "متوقف"
     }
 
     func enqueue(_ frame: Data) {
-        guard enabled, activeURL != nil else { return }
+        guard enabled else { return }
+        newest = frame
         pending = frame
-        // At most one request in flight and one newest waiting frame.
-        guard worker == nil else { return }
-        worker = Task { [weak self] in
-            guard let self else { return }
+        drain()
+    }
+
+    private func drain() {
+        guard enabled, worker == nil, let g2 = connection, g2.status == .ready else { return }
+        let token = generation
+        worker = Task { [weak self, weak g2] in
+            guard let self, let g2 else { return }
             defer {
-                self.worker = nil
-                if self.enabled, let newest = self.pending { self.enqueue(newest) }
+                if self.generation == token {
+                    self.worker = nil
+                    if self.pending != nil { self.drain() }
+                }
             }
-            while !Task.isCancelled, self.enabled, let url = self.activeURL, let frame = self.pending {
+            while !Task.isCancelled, self.generation == token,
+                  self.enabled, g2.status == .ready, let frame = self.pending {
                 self.pending = nil
-                self.status = "جار إرسال الصورة..."
-                var request = URLRequest(url: url)
-                request.httpMethod = "POST"
-                request.setValue("image/png", forHTTPHeaderField: "Content-Type")
-                request.httpBody = frame
-                do {
-                    let (_, response) = try await self.client.data(for: request)
-                    guard !Task.isCancelled, self.enabled else { break }
-                    guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                        throw SlideError("لم يقبل الوسيط الصورة.")
-                    }
-                    self.status = "استلم الوسيط الصورة"
-                } catch {
-                    if !Task.isCancelled {
-                        self.enabled = false
-                        self.activeURL = nil
-                        self.pending = nil
-                        self.status = "تعذر الإرسال: " + error.localizedDescription
-                    }
+                guard let image = UIImage(data: frame)?.cgImage,
+                      image.width == 576, image.height == 288 else {
+                    self.status = "صورة النظارة غير صالحة"
+                    continue
+                }
+                self.status = "جار إرسال الصورة عبر Bluetooth..."
+                await g2.displayComponent { context in
+                    context.draw(image, in: CGRect(x: 0, y: 0, width: 576, height: 288))
+                }
+                guard !Task.isCancelled, self.generation == token, self.enabled else { return }
+                if g2.status != .ready {
+                    self.pending = self.newest
                     break
                 }
+                self.status = g2.lastImageTransferOK
+                    ? "اكتمل نقل الصورة (تحقق من عرضها على النظارة)"
+                    : "تعذر نقل الصورة. أعد المحاولة أو الاتصال."
             }
         }
     }
@@ -497,17 +500,18 @@ private struct GlassesPreview: View {
                         .disabled(deck.glassesCount == 0)
                     Text("التنقل هنا للمعاينة فقط ولا يغير شريحة الجمهور أو المحاضر.").font(.footnote)
                     Divider()
-                    Text("الإرسال إلى G2 عبر وسيط محلي").font(.headline)
-                    Text("شغّل OpenEvenSdk (g2-bridge) على جهاز آخر متصل بالنظارة وبشبكة Wi-Fi موثوقة. الاتصال المحلي غير مشفر وغير مصادق عليه. لا تستخدمه على شبكة عامة أو لشرائح سرية.").font(.footnote)
-                    TextField("عنوان الجهاز الوسيط، مثال 192.168.1.42", text: $bridge.host)
-                        .keyboardType(.decimalPad).textInputAutocapitalization(.never)
-                        .textFieldStyle(.roundedBorder).disabled(bridge.enabled)
-                    Button(bridge.enabled ? "إيقاف المزامنة" : "تشغيل المزامنة مع النظارة") {
+                    Text("اتصال مباشر بنظارة G2").font(.headline)
+                    Text("أيقظ النظارة وأغلق تطبيق Even الرسمي إذا كان متصلا بها. اجعل زوج G2 واحدا فقط قريبا ومتاحا للاتصال. لا تحتاج إلى Wi-Fi أو جهاز وسيط. الاتصال غير رسمي وتجريبي.").font(.footnote)
+                    Button(bridge.enabled ? "قطع الاتصال بالنظارة" : "بحث واتصال مباشر عبر Bluetooth") {
                         if bridge.enabled { bridge.stop() }
                         else if bridge.start() { sendCurrent() }
                     }.buttonStyle(.borderedProminent)
                      .disabled(!bridge.enabled && deck.glassesCount == 0)
                     Text(bridge.status).font(.footnote)
+                    if bridge.enabled {
+                        Button("إعادة إرسال الشريحة الحالية", action: sendCurrent)
+                            .buttonStyle(.bordered).disabled(deck.glassesCount == 0)
+                    }
                     Text("المزامنة تتبع الشريحة الفعلية في المصدر المختار وترسل الجزء الأول تلقائيا. يمكن إرسال الأجزاء الأخرى من معاينة الشريحة الحالية دون تغيير عرض الجمهور.").font(.caption)
                 }.padding()
             }
