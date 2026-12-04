@@ -123,12 +123,6 @@ final class AudienceBroadcast: NSObject, ObservableObject, GCKSessionManagerList
                 UIColor.black.setFill(); ctx.fill(CGRect(x: 0, y: 0, width: 16, height: 9))
             }
         }
-        if let jpeg = frame.jpegData(compressionQuality: 0.88) { server.publish(jpeg)
-            if renderer != nil && !liveDLNA {
-                latestFrame = url.appendingPathComponent("slide.jpg").appending(queryItems: [URLQueryItem(name: "v", value: UUID().uuidString)])
-                deliverLatest()
-            }
-        }
         if casting || (renderer != nil && liveDLNA) {
             if video == nil {
                 let encoder = AudienceVideo()
@@ -148,6 +142,12 @@ final class AudienceBroadcast: NSObject, ObservableObject, GCKSessionManagerList
                 deliverLatest()
             }
             loadCast()
+        }
+        if let jpeg = frame.jpegData(compressionQuality: 0.88) { server.publish(jpeg)
+            if renderer != nil && !liveDLNA {
+                latestFrame = url.appendingPathComponent("slide.jpg").appending(queryItems: [URLQueryItem(name: "v", value: UUID().uuidString)])
+                deliverLatest()
+            }
         }
     }
     private func loadCast() {

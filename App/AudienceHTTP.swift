@@ -13,6 +13,13 @@ final class AudienceHTTP {
     private var revision = 0
     private var mux = AudienceTransport()
     private var units: [(id: Int, bytes: Data, key: Bool)] = []
+    // Some renderers buffer a byte count before playback. Static slides otherwise
+    // produce only a few TS packets per frame. Pad DLNA only, never the HLS track.
+    private static let nullPackets: Data = {
+        let packet = [UInt8]([0x47, 0x1f, 0xff, 0x10]) + [UInt8](repeating: 0xff, count: 184)
+        return Data(Array(repeating: packet, count: 32).joined())
+    }()
+    private var waiting: [ObjectIdentifier: (NWConnection, Int?)] = [:]
     private var unitID = 0
     private var segmentStart: Int64?
     private var segment = Data()
@@ -25,7 +32,10 @@ final class AudienceHTTP {
         queue.async {
             do {
                 guard let ip = loopback ? "127.0.0.1" : Self.wifiAddress() else { throw NSError(domain: "Slides", code: 1, userInfo: [NSLocalizedDescriptionKey: "اتصل بشبكة Wi-Fi مشتركة مع الشاشة."]) }
-                let params = NWParameters.tcp
+                let tcp = NWProtocolTCP.Options()
+                tcp.noDelay = true
+                tcp.sendBufferSize = 96 * 1024
+                let params = NWParameters(tls: nil, tcp: tcp)
                 params.requiredInterfaceType = loopback ? .loopback : .wifi
                 let server = try NWListener(using: params)
                 self.listener = server
@@ -47,14 +57,14 @@ final class AudienceHTTP {
         queue.async {
             self.listener?.cancel(); self.listener = nil
             for connection in self.connections.values { connection.cancel() }
-            self.connections.removeAll(); self.frame = Data(); self.units.removeAll(); self.segments.removeAll(); self.segment = Data()
+            self.waiting.removeAll(); self.connections.removeAll(); self.frame = Data(); self.units.removeAll(); self.segments.removeAll(); self.segment = Data()
         }
     }
     func publish(_ image: Data) { queue.async { self.frame = image; self.revision += 1 } }
     func publishVideo(_ frame: Data, pts: Int64, key: Bool) {
         queue.async {
             guard self.listener != nil else { return }
-            if key {
+            if key && (self.segmentStart == nil || pts / 90_000 != self.segmentStart! / 90_000) {
                 if let start = self.segmentStart, !self.segment.isEmpty {
                     self.segments.append((self.sequence, Double(pts - start) / 90000, self.segment))
                     self.sequence += 1
@@ -68,6 +78,9 @@ final class AudienceHTTP {
             self.segment.append(bytes)
             self.units.append((self.unitID, bytes, key)); self.unitID += 1
             if self.units.count > 100 { self.units.removeFirst() }
+            let waiting = self.waiting
+            self.waiting.removeAll(keepingCapacity: true)
+            for (connection, next) in waiting.values { self.sendVideo(connection, next: next) }
         }
     }
 
@@ -79,10 +92,12 @@ final class AudienceHTTP {
             unit = index < units.count ? units[index] : nil
         } else { unit = units.last(where: { $0.key }) }
         guard let unit else {
-            queue.asyncAfter(deadline: .now() + .milliseconds(20)) { [weak self] in self?.sendVideo(connection, next: next) }
+            waiting[ObjectIdentifier(connection)] = (connection, next)
             return
         }
-        connection.send(content: unit.bytes, completion: .contentProcessed { [weak self] error in
+        var payload = unit.bytes
+        if payload.count < Self.nullPackets.count { payload.append(Self.nullPackets.prefix(Self.nullPackets.count - payload.count)) }
+        connection.send(content: payload, completion: .contentProcessed { [weak self] error in
             if error != nil { connection.cancel() } else { self?.sendVideo(connection, next: unit.id + 1) }
         })
     }
@@ -114,8 +129,12 @@ final class AudienceHTTP {
         guard connections.count < 32 else { c.cancel(); return }
         let id = UUID()
         connections[id] = c
+        let connectionID = ObjectIdentifier(c)
         c.stateUpdateHandler = { [weak self] state in
-            switch state { case .cancelled, .failed: self?.connections[id] = nil; default: break }
+            switch state {
+            case .cancelled, .failed: self?.connections[id] = nil; self?.waiting[connectionID] = nil
+            default: break
+            }
         }
         c.start(queue: queue)
         pendingHeaders.insert(id)

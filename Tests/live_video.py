@@ -39,7 +39,10 @@ with tempfile.TemporaryDirectory() as directory:
             deadline = time.monotonic() + 3
             while time.monotonic() < deadline:
                 chunks.append(stream.read(188*32))
-            verify_video(b"".join(chunks))
+            payload = b"".join(chunks)
+            null_packets = sum(payload[i+1:i+3] == b"\x1f\xff" for i in range(0, len(payload), 188))
+            assert null_packets > 0, "static-slide DLNA stream needs padding"
+            verify_video(payload)
     finally:
         process.terminate()
         process.wait(timeout=5)

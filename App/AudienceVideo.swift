@@ -9,6 +9,7 @@ final class AudienceVideo {
     private var session: VTCompressionSession?
     private var pixel: CVPixelBuffer?
     private var firstTick: Double?
+    private var changed = false
     private var lastKey: Int64 = -1
     private let width = 1920, height = 1080
     var output: ((Data, Int64, Bool) -> Void)?
@@ -31,6 +32,7 @@ final class AudienceVideo {
                 context.draw(image, in: CGRect(origin: CGPoint(x: (w-size.width)/2, y: (h-size.height)/2), size: size))
             }
             self.pixel = buffer
+            self.changed = true
         }
     }
 
@@ -64,7 +66,8 @@ final class AudienceVideo {
         if firstTick == nil { firstTick = now }
         let pts = Int64((now - (firstTick ?? now)) * 90_000)
         let second = pts / 90_000
-        let props = second != lastKey ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
+        let props = (changed || second != lastKey) ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
+        changed = false
         lastKey = second
         let result = VTCompressionSessionEncodeFrame(session, imageBuffer: pixel, presentationTimeStamp: CMTime(value: pts, timescale: 90000), duration: CMTime(value: 1, timescale: 30), frameProperties: props, sourceFrameRefcon: nil, infoFlagsOut: nil)
         if result != noErr { fail() }
