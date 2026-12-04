@@ -34,7 +34,6 @@ final class AudienceHTTP {
                 guard let ip = loopback ? "127.0.0.1" : Self.wifiAddress() else { throw NSError(domain: "Slides", code: 1, userInfo: [NSLocalizedDescriptionKey: "اتصل بشبكة Wi-Fi مشتركة مع الشاشة."]) }
                 let tcp = NWProtocolTCP.Options()
                 tcp.noDelay = true
-                tcp.sendBufferSize = 96 * 1024
                 let params = NWParameters(tls: nil, tcp: tcp)
                 params.requiredInterfaceType = loopback ? .loopback : .wifi
                 let server = try NWListener(using: params)
