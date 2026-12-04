@@ -21,7 +21,7 @@
     <key>SlidesMode</key>
     <string>$(SLIDES_MODE)</string>
     <key>NSBluetoothAlwaysUsageDescription</key>
-    <string>لربط جهاز العرض بجهاز التحكم عبر البلوتوث.</string>
+    <string>لربط جهاز العرض بجهاز التحكم أو نظارة Even Realities G2 مباشرة عبر البلوتوث.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>للعثور على الشاشات وبث شريحة الجمهور وربط جهاز التحكم على شبكة Wi-Fi المحلية.</string>
     <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
