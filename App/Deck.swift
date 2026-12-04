@@ -2,6 +2,7 @@ import UIKit
 import WebKit
 import PDFKit
 import Combine
+import CoreText
 
 struct SlideError: LocalizedError {
     let message: String
@@ -159,12 +160,94 @@ enum Document {
     }
 }
 
+enum GlassesMode: String, CaseIterable {
+    case text = "النص فقط"
+    case full = "السلايد الكامل"
+}
+
+struct GlassesTextFrames {
+    let pages: [Data]
+    let warning: String?
+}
+
 // The G2 canvas has 16 brightness levels. Zero is unlit/transparent on the lens.
 // Keep compact PNGs, rather than retaining full-size slide bitmaps.
 @MainActor
 enum GlassesRaster {
     static let width = 576
     static let height = 288
+
+    // Lay out native logical Unicode text (including joined Arabic and bidirectional
+    // runs) before rasterizing. No source backgrounds, images or shape fills are drawn.
+    static func textFrames(_ raw: String, warning: String? = nil) throws -> GlassesTextFrames {
+        let cleaned = raw.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let size = CGSize(width: width, height: height)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        let bounds = CGRect(x: 12, y: 12, width: width - 24, height: height - 24)
+        func draw(_ frame: CTFrame?) -> UIImage {
+            renderer.image { context in
+                UIColor.black.setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+                guard let frame else { return }
+                let ctx = context.cgContext
+                ctx.saveGState()
+                ctx.textMatrix = .identity
+                ctx.translateBy(x: 0, y: size.height)
+                ctx.scaleBy(x: 1, y: -1)
+                CTFrameDraw(frame, ctx)
+                ctx.restoreGState()
+            }
+        }
+        if cleaned.isEmpty {
+            return GlassesTextFrames(pages: [try png(from: draw(nil))],
+                warning: warning ?? "لا يوجد نص قابل للاستخراج في هذه الشريحة. الصور مستثناة.")
+        }
+
+        func framesetter(_ pointSize: CGFloat) -> CTFramesetter {
+            let style = NSMutableParagraphStyle()
+            style.alignment = .natural
+            style.baseWritingDirection = .natural
+            style.lineBreakMode = .byWordWrapping
+            style.lineSpacing = 3
+            let attributed = NSAttributedString(string: cleaned, attributes: [
+                .font: UIFont.systemFont(ofSize: pointSize, weight: .medium),
+                .foregroundColor: UIColor.white,
+                .paragraphStyle: style
+            ])
+            return CTFramesetterCreateWithAttributedString(attributed)
+        }
+        let path = CGPath(rect: bounds, transform: nil)
+        let length = (cleaned as NSString).length
+        // Prefer a large readable single page. Dense slides retain a readable
+        // font and are paginated rather than clipped or reduced indefinitely.
+        var chosen = framesetter(24)
+        for fontSize: CGFloat in [30, 27, 24, 22, 20] {
+            let candidate = framesetter(fontSize)
+            let frame = CTFramesetterCreateFrame(candidate, CFRange(location: 0, length: 0), path, nil)
+            if CTFrameGetVisibleStringRange(frame).length >= length {
+                chosen = candidate
+                break
+            }
+        }
+        var offset = 0
+        var pages: [Data] = []
+        while offset < length {
+            try Task.checkCancellation()
+            let frame = CTFramesetterCreateFrame(chosen, CFRange(location: offset, length: 0), path, nil)
+            let visible = CTFrameGetVisibleStringRange(frame)
+            guard visible.location == offset, visible.length > 0 else {
+                throw SlideError("تعذر توزيع نص الشريحة على صفحات النظارة.")
+            }
+            pages.append(try png(from: draw(frame)))
+            offset += visible.length
+        }
+        return GlassesTextFrames(pages: pages, warning: warning)
+    }
 
     static func png(from image: UIImage) throws -> Data {
         guard image.size.width > 0, image.size.height > 0 else {
@@ -231,11 +314,27 @@ final class Deck: ObservableObject {
     @Published private(set) var glassesProgress: Double?
     @Published private(set) var glassesRevision = UUID()
     private var glassesFrames: [Data] = []
+    private var glassesTextFrames: [GlassesTextFrames] = []
     private var document: Document?
 
     var glassesCount: Int { glassesFrames.count }
-    func glassesPNG(at index: Int) -> Data? {
-        glassesFrames.indices.contains(index) ? glassesFrames[index] : nil
+    func glassesPartCount(at index: Int, mode: GlassesMode) -> Int {
+        guard glassesFrames.indices.contains(index) else { return 0 }
+        if mode == .full { return 1 }
+        return glassesTextFrames.indices.contains(index) ? glassesTextFrames[index].pages.count : 0
+    }
+
+    func glassesWarning(at index: Int, mode: GlassesMode) -> String? {
+        guard mode == .text, glassesTextFrames.indices.contains(index) else { return nil }
+        return glassesTextFrames[index].warning
+    }
+
+    func glassesPNG(at index: Int, mode: GlassesMode, part: Int = 0) -> Data? {
+        guard glassesFrames.indices.contains(index) else { return nil }
+        if mode == .full { return part == 0 ? glassesFrames[index] : nil }
+        guard glassesTextFrames.indices.contains(index),
+              glassesTextFrames[index].pages.indices.contains(part) else { return nil }
+        return glassesTextFrames[index].pages[part]
     }
 
     var onWillChangeSlide: (() -> Void)?
@@ -257,18 +356,43 @@ final class Deck: ObservableObject {
             defer { glassesProgress = nil }
             var prepared: [Data] = []
             prepared.reserveCapacity(next.count)
+            var preparedText: [GlassesTextFrames] = []
+            preparedText.reserveCapacity(next.count)
             var first: UIImage?
             for i in 0..<next.count {
                 try Task.checkCancellation()
                 let rendered = try await next.image(at: i)
                 if i == 0 { first = rendered }
                 prepared.append(try GlassesRaster.png(from: rendered))
+                var text = ""
+                var warning: String?
+                do {
+                    text = try await next.text(at: i)
+                    // Reject corrupt PDF font mappings instead of showing meaningless glyphs.
+                    if text.unicodeScalars.contains(where: {
+                        $0.properties.generalCategory == .privateUse || $0.value == 0xfffd
+                    }) {
+                        text = ""
+                        warning = "ترميز النص غير صالح. استخدم السلايد الكامل أو نسخة تحتوي على نص قابل للتحديد."
+                    }
+                } catch {
+                    try Task.checkCancellation()
+                    warning = "تعذر استخراج النص. يبقى السلايد الكامل متاحا."
+                }
+                try Task.checkCancellation()
+                do {
+                    preparedText.append(try GlassesRaster.textFrames(text, warning: warning))
+                } catch {
+                    try Task.checkCancellation()
+                    preparedText.append(try GlassesRaster.textFrames("", warning: "تعذر تنسيق النص. استخدم السلايد الكامل."))
+                }
                 glassesProgress = Double(i + 1) / Double(next.count)
                 await Task.yield()
             }
             // Publish only after all frames succeed. An import failure preserves the old deck.
             document = next
             glassesFrames = prepared
+            glassesTextFrames = preparedText
             self.name = name
             index = 0
             count = next.count

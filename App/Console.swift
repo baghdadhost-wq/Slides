@@ -44,7 +44,7 @@ struct Console: View {
 
     private func sendCurrentGlasses() {
         let deck = glasses.source == .notes ? session.notes : session.audience
-        if let png = deck.glassesPNG(at: deck.index) { glasses.enqueue(png) }
+        if let png = deck.glassesPNG(at: deck.index, mode: glasses.mode) { glasses.enqueue(png) }
     }
 
     var body: some View {
@@ -346,6 +346,7 @@ private final class GlassesNoRedirect: NSObject, URLSessionTaskDelegate {
 @MainActor
 private final class GlassesBridge: ObservableObject {
     @Published var source: GlassesSource = .notes
+    @Published var mode: GlassesMode = .text
     @Published var host = ""
     @Published var enabled = false
     @Published private(set) var status = "غير متصل"
@@ -436,7 +437,9 @@ private struct GlassesPreview: View {
     let sendCurrent: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var index = 0
+    @State private var part = 0
     private var deck: Deck { bridge.source == .notes ? notes : audience }
+    private var partCount: Int { deck.glassesPartCount(at: index, mode: bridge.mode) }
 
     var body: some View {
         NavigationStack {
@@ -446,9 +449,17 @@ private struct GlassesPreview: View {
                         ForEach(GlassesSource.allCases, id: \.self) { source in Text(source.rawValue).tag(source) }
                     }.pickerStyle(.segmented)
                      .disabled(bridge.enabled)
+                    Picker("نمط التحويل", selection: $bridge.mode) {
+                        ForEach(GlassesMode.allCases, id: \.self) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }.pickerStyle(.segmented)
+                    Text(bridge.mode == .text ? "النص المستخرج فقط، دون الصور والخلفيات." : "صورة السلايد الأصلية بكامل عناصرها.")
+                        .font(.caption)
                     ZStack {
                         Color.black
-                        if let data = deck.glassesPNG(at: index), let image = UIImage(data: data) {
+                        if let data = deck.glassesPNG(at: index, mode: bridge.mode, part: part),
+                           let image = UIImage(data: data) {
                             Image(uiImage: image).resizable().interpolation(.none).scaledToFit()
                                 .colorMultiply(Color(red: 0.48, green: 1, blue: 0.36))
                         } else {
@@ -456,14 +467,33 @@ private struct GlassesPreview: View {
                         }
                     }.aspectRatio(2, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 10))
                     Text("576 × 288 • 16 مستوى إضاءة • معاينة تقريبية").font(.caption)
+                    if let warning = deck.glassesWarning(at: index, mode: bridge.mode) {
+                        Text(warning).font(.footnote).foregroundStyle(.orange)
+                    }
+                    if partCount > 1 {
+                        HStack {
+                            Button("الجزء السابق") { part -= 1 }.disabled(part == 0)
+                            Spacer()
+                            Text("جزء \(part + 1) / \(partCount)").monospacedDigit()
+                            Spacer()
+                            Button("الجزء التالي") { part += 1 }.disabled(part + 1 >= partCount)
+                        }.buttonStyle(.bordered)
+                        if bridge.enabled && index == deck.index {
+                            Button("إرسال هذا الجزء إلى النظارة") {
+                                if let png = deck.glassesPNG(at: index, mode: bridge.mode, part: part) {
+                                    bridge.enqueue(png)
+                                }
+                            }.buttonStyle(.bordered)
+                        }
+                    }
                     HStack {
-                        Button("السابق") { index -= 1 }.disabled(index <= 0)
+                        Button("السابق") { index -= 1; part = 0 }.disabled(index <= 0)
                         Spacer()
                         Text(deck.glassesCount == 0 ? "—" : "\(index + 1) / \(deck.glassesCount)").monospacedDigit()
                         Spacer()
-                        Button("التالي") { index += 1 }.disabled(index + 1 >= deck.glassesCount)
+                        Button("التالي") { index += 1; part = 0 }.disabled(index + 1 >= deck.glassesCount)
                     }.buttonStyle(.bordered)
-                    Button("العودة إلى الشريحة الحالية") { index = deck.index }
+                    Button("العودة إلى الشريحة الحالية") { index = deck.index; part = 0 }
                         .disabled(deck.glassesCount == 0)
                     Text("التنقل هنا للمعاينة فقط ولا يغير شريحة الجمهور أو المحاضر.").font(.footnote)
                     Divider()
@@ -478,14 +508,18 @@ private struct GlassesPreview: View {
                     }.buttonStyle(.borderedProminent)
                      .disabled(!bridge.enabled && deck.glassesCount == 0)
                     Text(bridge.status).font(.footnote)
-                    Text("المزامنة تتبع الشريحة الفعلية في المصدر المختار حتى بعد إغلاق المعاينة، وليس تقليب المعاينة.").font(.caption)
+                    Text("المزامنة تتبع الشريحة الفعلية في المصدر المختار وترسل الجزء الأول تلقائيا. يمكن إرسال الأجزاء الأخرى من معاينة الشريحة الحالية دون تغيير عرض الجمهور.").font(.caption)
                 }.padding()
             }
             .navigationTitle("معاينة Even G2")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("تم") { dismiss() } } }
-            .onAppear { index = deck.index }
-            .onChange(of: bridge.source) { _, _ in index = deck.index }
-            .onChange(of: deck.glassesRevision) { _, _ in index = deck.index }
+            .onAppear { index = deck.index; part = 0 }
+            .onChange(of: bridge.source) { _, _ in index = deck.index; part = 0 }
+            .onChange(of: bridge.mode) { _, _ in
+                part = 0
+                if bridge.enabled { sendCurrent() }
+            }
+            .onChange(of: deck.glassesRevision) { _, _ in index = deck.index; part = 0 }
         }.environment(\.layoutDirection, .rightToLeft)
     }
 }
