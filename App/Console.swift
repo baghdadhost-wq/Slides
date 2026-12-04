@@ -2,6 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import Combine
 import AVFoundation
+import UIKit
 
 private enum LocalPane: Hashable { case notes, audience }
 
@@ -11,6 +12,8 @@ struct Console: View {
     let commands: PassthroughSubject<RemoteAction, Never>
     @ObservedObject var link: DeviceLink
     @State private var showingBroadcast = false
+    @State private var showingGlasses = false
+    @StateObject private var glasses = GlassesBridge()
     @State private var showingLink = false
     @State private var showingRemote = false
     @State private var showingVoice = false
@@ -26,6 +29,24 @@ struct Console: View {
             voiceDescription = "الصوت المتاح: " + voice.name + " (" + grade + ")"
         } else { voiceDescription = "لم يُعثر على صوت عربي مثبت." }
     }
+    private var blankButton: some View {
+        Button { session.blank.toggle() } label: {
+            Label(session.blank ? "استئناف عرض الجمهور" : "تعتيم شاشة الجمهور",
+                  systemImage: session.blank ? "play.fill" : "rectangle.fill")
+        }.buttonStyle(.bordered)
+    }
+
+    private var glassesButton: some View {
+        Button { showingGlasses = true } label: {
+            Label("معاينة النظارة G2", systemImage: "eyeglasses")
+        }.buttonStyle(.bordered)
+    }
+
+    private func sendCurrentGlasses() {
+        let deck = glasses.source == .notes ? session.notes : session.audience
+        if let png = deck.glassesPNG(at: deck.index) { glasses.enqueue(png) }
+    }
+
     var body: some View {
         GeometryReader { proxy in
             VStack(alignment: .leading, spacing: 10) {
@@ -50,12 +71,9 @@ struct Console: View {
                     Panel(deck: session.notes, notes: session.notes, audience: session.audience, title: "ملفي الخاص", symbol: "lock.fill", commands: commands, expand: { expanded = .notes }, reader: session.reader)
                     Panel(deck: session.audience, notes: session.notes, audience: session.audience, title: "عرض الجمهور", symbol: "display", commands: commands, expand: { expanded = .audience })
                 }
-                HStack {
-                    Button {
-                    session.blank.toggle()
-                } label: {
-                    Label(session.blank ? "استئناف عرض الجمهور" : "تعتيم شاشة الجمهور", systemImage: session.blank ? "play.fill" : "rectangle.fill")
-                }.buttonStyle(.bordered)
+                ViewThatFits(in: .horizontal) {
+                    HStack { blankButton; glassesButton }
+                    VStack { blankButton; glassesButton }
                 }
             }.padding(12)
              .allowsHitTesting(expanded == nil)
@@ -65,7 +83,8 @@ struct Console: View {
                      ExpandedSlide(deck: expanded == .notes ? session.notes : session.audience,
                                    notes: session.notes, audience: session.audience,
                                    reader: expanded == .notes ? session.reader : nil,
-                                   close: { self.expanded = nil })
+                                   close: { self.expanded = nil },
+                                   previewGlasses: { showingGlasses = true })
                          .id(expanded)
                  }
              }
@@ -96,6 +115,16 @@ struct Console: View {
             case .settings: showingRemote = true
             default: break // File and link pickers are owned by their respective panels.
             }
+        }
+        .onReceive(session.notes.$glassesRevision.dropFirst()) { _ in
+            if glasses.source == .notes { sendCurrentGlasses() }
+        }
+        .onReceive(session.audience.$glassesRevision.dropFirst()) { _ in
+            if glasses.source == .audience { sendCurrentGlasses() }
+        }
+        .sheet(isPresented: $showingGlasses) {
+            GlassesPreview(notes: session.notes, audience: session.audience, bridge: glasses,
+                           sendCurrent: sendCurrentGlasses)
         }
         .sheet(isPresented: $showingBroadcast) { BroadcastOptions(broadcast: session.broadcast) }
         .sheet(isPresented: $showingLink) { DeviceLinkView(link: link, companion: false) }
@@ -161,7 +190,15 @@ struct Panel: View {
                 } else {
                     Text("اختر ملفا أو رابط عرض").font(.callout).foregroundStyle(.white)
                 }
-                if deck.busy { ProgressView().tint(.white).padding(10).background(.black.opacity(0.75), in: Capsule()) }
+                if deck.busy {
+                    VStack(spacing: 8) {
+                        if let progress = deck.glassesProgress {
+                            Text("تجهيز صور النظارة: \(Int(progress * 100))٪").font(.caption)
+                            ProgressView(value: progress).frame(width: 140)
+                        } else { ProgressView() }
+                    }.foregroundStyle(.white).tint(.white).padding(10)
+                     .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 12))
+                }
             }.clipShape(RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
             .modifier(JointSwipe(notes: notes, audience: audience))
@@ -243,6 +280,7 @@ private struct ExpandedSlide: View {
     let audience: Deck
     let reader: SlideReader?
     let close: () -> Void
+    let previewGlasses: () -> Void
     @State private var controls = true
 
     var body: some View {
@@ -273,12 +311,181 @@ private struct ExpandedSlide: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            SlideNavigation(deck: deck, notes: notes, audience: audience)
-                .tint(.blue)
+            VStack(spacing: 4) {
+                SlideNavigation(deck: deck, notes: notes, audience: audience).tint(.blue)
+                Button(action: previewGlasses) {
+                    Label("معاينة النظارة G2", systemImage: "eyeglasses")
+                }.buttonStyle(.bordered)
+            }
                 .padding(.vertical, 6)
                 .frame(maxWidth: .infinity)
                 .background(Color.black)
         }
         .foregroundStyle(.white).tint(.white)
+    }
+}
+
+
+private enum GlassesSource: String, CaseIterable {
+    case notes = "ملفي الخاص"
+    case audience = "عرض الجمهور"
+}
+
+// Optional transport to the OpenEvenSdk iOS bridge on a separate trusted LAN device.
+// It accepts PNGs at POST /image; the bridge handles the G2 BLE protocol and tiling.
+// Do not follow redirects or send private slides to public IPs.
+private final class GlassesNoRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+@MainActor
+private final class GlassesBridge: ObservableObject {
+    @Published var source: GlassesSource = .notes
+    @Published var host = ""
+    @Published var enabled = false
+    @Published private(set) var status = "غير متصل"
+    private var pending: Data?
+    private var worker: Task<Void, Never>?
+    private var activeURL: URL?
+    private let client: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 15
+        config.timeoutIntervalForResource = 20
+        return URLSession(configuration: config, delegate: GlassesNoRedirect(), delegateQueue: nil)
+    }()
+
+    private var endpoint: URL? {
+        let address = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = address.split(separator: ".", omittingEmptySubsequences: false)
+        let octets = parts.compactMap { UInt8($0) }
+        guard parts.count == 4, octets.count == 4,
+              zip(parts, octets).allSatisfy({ String($0.0) == String($0.1) }) else { return nil }
+        guard octets[0] == 10 ||
+            (octets[0] == 172 && (16...31).contains(octets[1])) ||
+            (octets[0] == 192 && octets[1] == 168) else { return nil }
+        return URL(string: "http://\(address):8080/image")
+    }
+
+    func start() -> Bool {
+        guard let endpoint else {
+            status = "أدخل عنوان IPv4 محليا صالحا للجهاز الوسيط."
+            return false
+        }
+        activeURL = endpoint
+        enabled = true
+        status = "جاهز للإرسال إلى الوسيط"
+        return true
+    }
+
+    func stop() {
+        enabled = false
+        activeURL = nil
+        pending = nil
+        worker?.cancel()
+        status = "متوقف"
+    }
+
+    func enqueue(_ frame: Data) {
+        guard enabled, activeURL != nil else { return }
+        pending = frame
+        // At most one request in flight and one newest waiting frame.
+        guard worker == nil else { return }
+        worker = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.worker = nil
+                if self.enabled, let newest = self.pending { self.enqueue(newest) }
+            }
+            while !Task.isCancelled, self.enabled, let url = self.activeURL, let frame = self.pending {
+                self.pending = nil
+                self.status = "جار إرسال الصورة..."
+                var request = URLRequest(url: url)
+                request.httpMethod = "POST"
+                request.setValue("image/png", forHTTPHeaderField: "Content-Type")
+                request.httpBody = frame
+                do {
+                    let (_, response) = try await self.client.data(for: request)
+                    guard !Task.isCancelled, self.enabled else { break }
+                    guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                        throw SlideError("لم يقبل الوسيط الصورة.")
+                    }
+                    self.status = "استلم الوسيط الصورة"
+                } catch {
+                    if !Task.isCancelled {
+                        self.enabled = false
+                        self.activeURL = nil
+                        self.pending = nil
+                        self.status = "تعذر الإرسال: " + error.localizedDescription
+                    }
+                    break
+                }
+            }
+        }
+    }
+}
+
+private struct GlassesPreview: View {
+    @ObservedObject var notes: Deck
+    @ObservedObject var audience: Deck
+    @ObservedObject var bridge: GlassesBridge
+    let sendCurrent: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var index = 0
+    private var deck: Deck { bridge.source == .notes ? notes : audience }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    Picker("مصدر العرض", selection: $bridge.source) {
+                        ForEach(GlassesSource.allCases, id: \.self) { source in Text(source.rawValue).tag(source) }
+                    }.pickerStyle(.segmented)
+                     .disabled(bridge.enabled)
+                    ZStack {
+                        Color.black
+                        if let data = deck.glassesPNG(at: index), let image = UIImage(data: data) {
+                            Image(uiImage: image).resizable().interpolation(.none).scaledToFit()
+                                .colorMultiply(Color(red: 0.48, green: 1, blue: 0.36))
+                        } else {
+                            Text("أضف ملفا لتجهيز صور النظارة").foregroundStyle(.white)
+                        }
+                    }.aspectRatio(2, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 10))
+                    Text("576 × 288 • 16 مستوى إضاءة • معاينة تقريبية").font(.caption)
+                    HStack {
+                        Button("السابق") { index -= 1 }.disabled(index <= 0)
+                        Spacer()
+                        Text(deck.glassesCount == 0 ? "—" : "\(index + 1) / \(deck.glassesCount)").monospacedDigit()
+                        Spacer()
+                        Button("التالي") { index += 1 }.disabled(index + 1 >= deck.glassesCount)
+                    }.buttonStyle(.bordered)
+                    Button("العودة إلى الشريحة الحالية") { index = deck.index }
+                        .disabled(deck.glassesCount == 0)
+                    Text("التنقل هنا للمعاينة فقط ولا يغير شريحة الجمهور أو المحاضر.").font(.footnote)
+                    Divider()
+                    Text("الإرسال إلى G2 عبر وسيط محلي").font(.headline)
+                    Text("شغّل OpenEvenSdk (g2-bridge) على جهاز آخر متصل بالنظارة وبشبكة Wi-Fi موثوقة. الاتصال المحلي غير مشفر وغير مصادق عليه. لا تستخدمه على شبكة عامة أو لشرائح سرية.").font(.footnote)
+                    TextField("عنوان الجهاز الوسيط، مثال 192.168.1.42", text: $bridge.host)
+                        .keyboardType(.decimalPad).textInputAutocapitalization(.never)
+                        .textFieldStyle(.roundedBorder).disabled(bridge.enabled)
+                    Button(bridge.enabled ? "إيقاف المزامنة" : "تشغيل المزامنة مع النظارة") {
+                        if bridge.enabled { bridge.stop() }
+                        else if bridge.start() { sendCurrent() }
+                    }.buttonStyle(.borderedProminent)
+                     .disabled(!bridge.enabled && deck.glassesCount == 0)
+                    Text(bridge.status).font(.footnote)
+                    Text("المزامنة تتبع الشريحة الفعلية في المصدر المختار حتى بعد إغلاق المعاينة، وليس تقليب المعاينة.").font(.caption)
+                }.padding()
+            }
+            .navigationTitle("معاينة Even G2")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("تم") { dismiss() } } }
+            .onAppear { index = deck.index }
+            .onChange(of: bridge.source) { _, _ in index = deck.index }
+            .onChange(of: deck.glassesRevision) { _, _ in index = deck.index }
+        }.environment(\.layoutDirection, .rightToLeft)
     }
 }

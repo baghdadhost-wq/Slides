@@ -159,6 +159,67 @@ enum Document {
     }
 }
 
+// The G2 canvas has 16 brightness levels. Zero is unlit/transparent on the lens.
+// Keep compact PNGs, rather than retaining full-size slide bitmaps.
+@MainActor
+enum GlassesRaster {
+    static let width = 576
+    static let height = 288
+
+    static func png(from image: UIImage) throws -> Data {
+        guard image.size.width > 0, image.size.height > 0 else {
+            throw SlideError("أبعاد صورة النظارة غير صالحة.")
+        }
+        let factor = min(CGFloat(width) / image.size.width, CGFloat(height) / image.size.height)
+        let w = max(1, min(width, Int((image.size.width * factor).rounded())))
+        let h = max(1, min(height, Int((image.size.height * factor).rounded())))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let size = CGSize(width: w, height: h)
+        let scaled = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+        guard let cg = scaled.cgImage else { throw SlideError("تعذر تحويل صورة النظارة.") }
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+        let ok = rgba.withUnsafeMutableBytes { bytes -> Bool in
+            guard let ctx = CGContext(data: bytes.baseAddress, width: w, height: h,
+                bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return false }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard ok else { throw SlideError("تعذر معالجة ألوان النظارة.") }
+        func luminance(_ x: Int, _ y: Int) -> Int {
+            let i = (y * w + x) * 4
+            return (54 * Int(rgba[i]) + 183 * Int(rgba[i+1]) + 19 * Int(rgba[i+2])) / 256
+        }
+        // Most lecture slides are light-background. Invert those to avoid a bright rectangle.
+        let edge = [luminance(0,0), luminance(w-1,0), luminance(0,h-1), luminance(w-1,h-1)]
+        let invert = edge.reduce(0, +) >= 4 * 128
+        var gray = [UInt8](repeating: 0, count: width * height)
+        let x0 = (width - w) / 2, y0 = (height - h) / 2
+        for y in 0..<h {
+            for x in 0..<w {
+                let l = luminance(x,y)
+                let v = invert ? 255 - l : l
+                gray[(y+y0)*width+x+x0] = UInt8(((v + 8) / 17) * 17)
+            }
+        }
+        guard let provider = CGDataProvider(data: Data(gray) as CFData),
+              let result = CGImage(width: width, height: height, bitsPerComponent: 8,
+                bitsPerPixel: 8, bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent),
+              let png = UIImage(cgImage: result).pngData()
+        else { throw SlideError("تعذر حفظ صورة النظارة.") }
+        return png
+    }
+}
+
 @MainActor
 final class Deck: ObservableObject {
     @Published private(set) var image: UIImage?
@@ -167,7 +228,15 @@ final class Deck: ObservableObject {
     @Published private(set) var count = 0
     @Published private(set) var busy = false
     @Published var error: String?
+    @Published private(set) var glassesProgress: Double?
+    @Published private(set) var glassesRevision = UUID()
+    private var glassesFrames: [Data] = []
     private var document: Document?
+
+    var glassesCount: Int { glassesFrames.count }
+    func glassesPNG(at index: Int) -> Data? {
+        glassesFrames.indices.contains(index) ? glassesFrames[index] : nil
+    }
 
     var onWillChangeSlide: (() -> Void)?
 
@@ -183,12 +252,28 @@ final class Deck: ObservableObject {
         defer { busy = false }
         do {
             let next = try await load()
-            let first = try await next.image(at: 0)
+            guard next.count > 0 else { throw SlideError("العرض فارغ.") }
+            glassesProgress = 0
+            defer { glassesProgress = nil }
+            var prepared: [Data] = []
+            prepared.reserveCapacity(next.count)
+            var first: UIImage?
+            for i in 0..<next.count {
+                try Task.checkCancellation()
+                let rendered = try await next.image(at: i)
+                if i == 0 { first = rendered }
+                prepared.append(try GlassesRaster.png(from: rendered))
+                glassesProgress = Double(i + 1) / Double(next.count)
+                await Task.yield()
+            }
+            // Publish only after all frames succeed. An import failure preserves the old deck.
             document = next
+            glassesFrames = prepared
             self.name = name
             index = 0
             count = next.count
             image = first
+            glassesRevision = UUID()
         } catch { self.error = error.localizedDescription }
     }
 
@@ -212,6 +297,8 @@ final class Deck: ObservableObject {
             notes.index += delta
             audience.image = publicImage
             audience.index += delta
+            notes.glassesRevision = UUID()
+            audience.glassesRevision = UUID()
         } catch { rendering.error = error.localizedDescription }
     }
 
@@ -224,6 +311,7 @@ final class Deck: ObservableObject {
         do {
             image = try await document.image(at: target)
             index = target
+            glassesRevision = UUID()
         } catch { self.error = error.localizedDescription }
     }
 }
