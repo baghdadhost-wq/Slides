@@ -85,17 +85,19 @@ final class AudienceHTTP {
         let parts = (lines.first ?? "").split(separator: " ")
         let head = parts.first == "HEAD"
         var body = Data(), status = "404 Not Found", mime = "text/plain", headers = ""
-        if parts.count == 3, head || parts[0] == "GET" {
+        if parts.count == 3, head || parts[0] == "GET" || parts[0] == "OPTIONS" {
             let path = String(parts[1].prefix { $0 != "?" })
             let base = "/" + token + "/"
-            if path == base {
+            if parts[0] == "OPTIONS" {
+                if let (name, _) = movie, path == base + name { status = "204 No Content"; headers = Self.castHeaders }
+            } else if path == base {
                 body = Data(Self.page.utf8); mime = "text/html; charset=utf-8"; status = "200 OK"
             } else if path == base + "version" {
                 body = Data(String(revision).utf8); status = "200 OK"
             } else if path == base + "slide.jpg", !frame.isEmpty {
                 body = frame; mime = "image/jpeg"; status = "200 OK"
             } else if let (name, bytes) = movie, path == base + name {
-                body = bytes; mime = "video/mp4"; status = "200 OK"; headers = "Accept-Ranges: bytes\r\n"
+                body = bytes; mime = "video/mp4"; status = "200 OK"; headers = Self.castHeaders + "Accept-Ranges: bytes\r\n"
                 if let range = lines.first(where: { $0.lowercased().hasPrefix("range:") }) {
                     let spec = range.dropFirst(6).trimmingCharacters(in: .whitespaces)
                     let pair = spec.dropFirst(6).split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
@@ -115,6 +117,7 @@ final class AudienceHTTP {
         if !head { response.append(body) }
         c.send(content: response, completion: .contentProcessed { _ in c.cancel() })
     }
+    private static let castHeaders = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: Range\r\nAccess-Control-Expose-Headers: Content-Range, Accept-Ranges\r\n"
     private static let page = """
     <!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Slides</title>
     <style>*{margin:0}html,body{background:black;width:100%;height:100%}img{height:100%;width:100%;object-fit:contain}</style>
