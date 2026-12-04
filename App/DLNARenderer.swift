@@ -106,11 +106,12 @@ struct DLNARenderer {
         return Array(results)
     }
 
-    func display(_ image: URL, live: Bool = false) async throws {
+    func display(_ image: URL, live: Bool = false, resolution: (width: Int, height: Int)? = nil) async throws {
         let mediaClass = live ? "object.item.videoItem" : "object.item.imageItem.photo"
         let mime = live ? "video/mpeg" : "image/jpeg"
         let uri = Self.escape(image.absoluteString)
-        let metadata = "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\"><item id=\"1\" parentID=\"0\" restricted=\"1\"><dc:title>Slides</dc:title><upnp:class>\(mediaClass)</upnp:class><res protocolInfo=\"http-get:*:\(mime):*\">\(uri)</res></item></DIDL-Lite>"
+        let dimensions = !live && resolution != nil ? " resolution=\"\(resolution!.width)x\(resolution!.height)\"" : ""
+        let metadata = "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\"><item id=\"1\" parentID=\"0\" restricted=\"1\"><dc:title>Slides</dc:title><upnp:class>\(mediaClass)</upnp:class><res protocolInfo=\"http-get:*:\(mime):*\"\(dimensions)>\(uri)</res></item></DIDL-Lite>"
         try await command("SetAVTransportURI", "<CurrentURI>\(uri)</CurrentURI><CurrentURIMetaData>\(Self.escape(metadata))</CurrentURIMetaData>")
         var attempt = 0
         while true {

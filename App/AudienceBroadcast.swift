@@ -15,6 +15,8 @@ final class AudienceBroadcast: NSObject, ObservableObject, GCKSessionManagerList
     private var delivery: Task<Void, Never>?
     private var generation = 0
     private var latestFrame: URL?
+    private var latestPhotoSize: (width: Int, height: Int)?
+    private var photoSettings = PhotoSettings.default
     private var server: AudienceHTTP?
     private var video: AudienceVideo?
     private var hlsReady = false
@@ -61,14 +63,14 @@ final class AudienceBroadcast: NSObject, ObservableObject, GCKSessionManagerList
         }
         http.start()
     }
-    func connectDLNA(_ address: String, live: Bool, settings: VideoSettings = .default) {
+    func connectDLNA(_ address: String, live: Bool, settings: VideoSettings = .default, photos: PhotoSettings = .default) {
         guard !connecting, renderer == nil else { return }
         connecting = true; message = ""
         connectionTask = Task {
             do {
                 let device = try await DLNARenderer.connect(address)
                 try Task.checkCancellation()
-                liveDLNA = live; videoSettings = settings; dlnaLoaded = false; renderer = device; connecting = false
+                liveDLNA = live; videoSettings = settings; photoSettings = photos; dlnaLoaded = false; renderer = device; connecting = false
                 start(); server?.setPadding(settings.paddingPackets); refresh()
             } catch {
                 if !Task.isCancelled { connecting = false; message = error.localizedDescription }
@@ -78,7 +80,7 @@ final class AudienceBroadcast: NSObject, ObservableObject, GCKSessionManagerList
 
     func disconnectDLNA() {
         connectionTask?.cancel(); connecting = false
-        latestFrame = nil
+        latestFrame = nil; latestPhotoSize = nil
         let previous = delivery
         if let device = renderer {
             generation += 1
@@ -117,9 +119,10 @@ final class AudienceBroadcast: NSObject, ObservableObject, GCKSessionManagerList
         guard delivery == nil, let device = renderer, let next = latestFrame else { return }
         let live = liveDLNA
         let activeGeneration = generation
-        latestFrame = nil
+        let size = latestPhotoSize
+        latestFrame = nil; latestPhotoSize = nil
         delivery = Task {
-            do { try await device.display(next, live: live) }
+            do { try await device.display(next, live: live, resolution: size) }
             catch { if generation == activeGeneration { message = live ? "تعذر تشغيل الفيديو المباشر. افصل التلفزيون واختر وضع الصور للتوافق. " + error.localizedDescription : error.localizedDescription } }
             if generation == activeGeneration {
                 delivery = nil
@@ -164,11 +167,18 @@ final class AudienceBroadcast: NSObject, ObservableObject, GCKSessionManagerList
             }
             loadCast()
         }
-        if let jpeg = frame.jpegData(compressionQuality: 0.88) { server.publish(jpeg)
-            if renderer != nil && !liveDLNA {
-                latestFrame = url.appendingPathComponent("slide.jpg").appending(queryItems: [URLQueryItem(name: "v", value: UUID().uuidString)])
-                deliverLatest()
+        // Keep the browser/MJPEG feed unchanged. DLNA photos have a separate
+        // fixed-pixel canvas and immutable URL so metadata matches the actual JPEG.
+        if let jpeg = frame.jpegData(compressionQuality: 0.88) { server.publish(jpeg) }
+        if renderer != nil && !liveDLNA {
+            guard let photo = photoSettings.render(image?.cgImage) else {
+                message = "تعذر تجهيز صورة التلفزيون."; return
             }
+            let id = UUID().uuidString
+            server.publishPhoto(photo.bytes, id: id)
+            latestFrame = url.appendingPathComponent("photo-\(id).jpg")
+            latestPhotoSize = (photo.width, photo.height)
+            deliverLatest()
         }
     }
     private func loadCast() {
@@ -205,6 +215,9 @@ struct BroadcastOptions: View {
     @AppStorage("videoFPS") private var videoFPS = 30
     @AppStorage("videoMbps") private var videoMbps = 4
     @AppStorage("videoPadding") private var videoPadding = 180
+    @AppStorage("dlnaPhotoFit") private var photoFit = PhotoFit.fit
+    @AppStorage("dlnaPhotoHeight") private var photoHeight = 1080
+    private var photoSettings: PhotoSettings { PhotoSettings(mode: photoFit, height: photoHeight) }
     private var videoSettings: VideoSettings {
         VideoSettings(height: videoHeight, fps: videoFPS, megabits: videoMbps, paddingKBps: videoPadding)
     }
@@ -247,11 +260,26 @@ struct BroadcastOptions: View {
                                 Text("عالٍ").tag(720)
                             }.disabled(broadcast.connecting)
                             Text("تُطبَّق الإعدادات عند الاتصال. إن تأخر ظهور الصورة جرّب حشو «عالٍ»، وإن تقطّعت فخفّض الدقة أو الفريمات.").font(.footnote)
+                        } else {
+                            Picker("حجم عرض الصورة", selection: $photoFit) {
+                                ForEach(PhotoFit.allCases, id: \.self) { mode in
+                                    Text(mode.title).tag(mode)
+                                }
+                            }.disabled(broadcast.connecting)
+                            if photoFit != .original {
+                                Picker("دقة الصورة", selection: $photoHeight) {
+                                    Text("HD — 720p").tag(720)
+                                    Text("Full HD — 1080p").tag(1080)
+                                    Text("QHD — 1440p").tag(1440)
+                                    Text("4K — 2160p").tag(2160)
+                                }.disabled(broadcast.connecting)
+                            }
+                            Text("ملاءمة الشاشة تحفظ كل النص، وقد تضيف هوامش عند اختلاف النسبة. ملء الشاشة يقص الحواف. اختر دقة التلفزيون. تطبق الخيارات عند الاتصال.").font(.footnote)
                         }
                         ForEach(devices, id: \.control) { device in
                             Button {
                                 dlnaAddress = device.location.absoluteString
-                                broadcast.connectDLNA(dlnaAddress, live: liveDLNA, settings: videoSettings)
+                                broadcast.connectDLNA(dlnaAddress, live: liveDLNA, settings: videoSettings, photos: photoSettings)
                             } label: {
                                 VStack(alignment: .leading) {
                                     Text(device.name)
@@ -267,7 +295,7 @@ struct BroadcastOptions: View {
                             .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                             .environment(\.layoutDirection, .leftToRight)
                         if broadcast.connecting { Button("إلغاء الاتصال") { broadcast.disconnectDLNA() } }
-                        else { Button("الاتصال بالتلفزيون") { broadcast.connectDLNA(dlnaAddress, live: liveDLNA, settings: videoSettings) }.disabled(dlnaAddress.isEmpty) }
+                        else { Button("الاتصال بالتلفزيون") { broadcast.connectDLNA(dlnaAddress, live: liveDLNA, settings: videoSettings, photos: photoSettings) }.disabled(dlnaAddress.isEmpty) }
                     }
                 }
                 .task(id: searchID) {

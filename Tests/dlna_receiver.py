@@ -38,6 +38,7 @@ class Receiver(BaseHTTPRequestHandler):
             mime = "video/mpeg" if live else "image/jpeg"
             assert item.findtext("{*}class") == ("object.item.videoItem" if live else "object.item.imageItem.photo")
             assert resource.text == image and resource.attrib["protocolInfo"] == f"http-get:*:{mime}:*"
+            assert resource.attrib.get("resolution") == (None if live else "1920x1080")
             slides.append(image)
         if name == "Play":
             assert action.findtext("Speed") == "1"

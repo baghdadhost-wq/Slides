@@ -10,6 +10,7 @@ final class AudienceHTTP {
     private var connections: [UUID: NWConnection] = [:]
     private var pendingHeaders = Set<UUID>()
     private var frame = Data()
+    private var photos: [(id: String, bytes: Data)] = []
     private var revision = 0
     private var mux = AudienceTransport()
     private var units: [(id: Int, bytes: Data, key: Bool)] = []
@@ -58,13 +59,19 @@ final class AudienceHTTP {
         queue.async {
             self.listener?.cancel(); self.listener = nil
             for connection in self.connections.values { connection.cancel() }
-            self.waiting.removeAll(); self.connections.removeAll(); self.frame = Data(); self.units.removeAll(); self.segments.removeAll(); self.segment = Data()
+            self.waiting.removeAll(); self.connections.removeAll(); self.frame = Data(); self.photos.removeAll(); self.units.removeAll(); self.segments.removeAll(); self.segment = Data()
         }
     }
     func resetVideo() {
         queue.async {
             self.units.removeAll(); self.segments.removeAll(); self.segment = Data()
             self.segmentStart = nil; self.sequence = 0; self.mux = AudienceTransport()
+        }
+    }
+    func publishPhoto(_ bytes: Data, id: String) {
+        queue.async {
+            self.photos.append((id, bytes))
+            if self.photos.count > 8 { self.photos.removeFirst(self.photos.count - 8) }
         }
     }
     func publish(_ image: Data) { queue.async { self.frame = image; self.revision += 1 } }
@@ -182,6 +189,9 @@ final class AudienceHTTP {
                 body = Data(String(revision).utf8); status = "200 OK"
             } else if path == base + "slide.jpg", !frame.isEmpty {
                 body = frame; mime = "image/jpeg"; status = "200 OK"; headers = "transferMode.dlna.org: Interactive\r\n"
+            } else if let photo = photos.first(where: { path == base + "photo-\($0.id).jpg" }) {
+                body = photo.bytes; mime = "image/jpeg"; status = "200 OK"
+                headers = "transferMode.dlna.org: Interactive\r\n"
             } else if path == base + "live.ts" {
                 let features = "DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
                 let reply = "HTTP/1.1 200 OK\r\nContent-Type: video/mpeg\r\ntransferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: \(features)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"

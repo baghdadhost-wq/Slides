@@ -11,6 +11,10 @@ jobs:
         run: |
           swiftc App/DLNARenderer.swift Tests/DLNASmoke.swift -o "$RUNNER_TEMP/dlna-smoke"
           python3 Tests/dlna_receiver.py "$RUNNER_TEMP/dlna-smoke"
+      - name: Verify DLNA photo dimensions, fit, fill and blanking
+        run: |
+          swiftc App/DLNAPhoto.swift Tests/PhotoSmoke.swift -o "$RUNNER_TEMP/photo-smoke"
+          "$RUNNER_TEMP/photo-smoke"
       - name: Decode live audience changes through DLNA and HLS
         run: |
           swiftc App/AudienceHTTP.swift App/AudienceVideo.swift Tests/LiveVideoSmoke.swift -o "$RUNNER_TEMP/live-video"
