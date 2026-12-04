@@ -10,6 +10,7 @@ struct Console: View {
     @ObservedObject var session: Session
     let commands: PassthroughSubject<RemoteAction, Never>
     @ObservedObject var link: DeviceLink
+    @State private var showingBroadcast = false
     @State private var showingLink = false
     @State private var showingRemote = false
     @State private var showingVoice = false
@@ -40,8 +41,9 @@ struct Console: View {
                         Image(systemName: "iphone.radiowaves.left.and.right").frame(minWidth: 36, minHeight: 36)
                     }.accessibilityLabel("ربط جهاز ثان")
                     Spacer()
-                    Label(session.external.isEmpty ? "الشاشة غير متصلة" : "الشاشة متصلة", systemImage: "airplayvideo")
-                        .font(.caption)
+                    Button { showingBroadcast = true } label: {
+                        Label("بث الجمهور", systemImage: "airplayvideo").font(.caption)
+                    }
                 }
                 let layout = proxy.size.width > proxy.size.height ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 12))
                 layout {
@@ -95,6 +97,7 @@ struct Console: View {
             default: break // File and link pickers are owned by their respective panels.
             }
         }
+        .sheet(isPresented: $showingBroadcast) { BroadcastOptions(broadcast: session.broadcast) }
         .sheet(isPresented: $showingLink) { DeviceLinkView(link: link, companion: false) }
         .sheet(isPresented: $showingRemote) { RemoteSetup(bindings: session.remote) }
         .sheet(isPresented: $showingVoice) {

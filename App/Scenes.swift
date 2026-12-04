@@ -1,11 +1,21 @@
 import UIKit
 import SwiftUI
+import GoogleCast
 
-@main final class AppDelegate: UIResponder, UIApplicationDelegate {}
+@main final class AppDelegate: UIResponder, UIApplicationDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        if Bundle.main.object(forInfoDictionaryKey: "SlidesMode") as? String != "remote" {
+            let criteria = GCKDiscoveryCriteria(applicationID: kGCKDefaultMediaReceiverApplicationID)
+            GCKCastContext.setSharedInstanceWith(GCKCastOptions(discoveryCriteria: criteria))
+        }
+        return true
+    }
+}
 
 @MainActor
 final class Session: ObservableObject {
     static let shared = Session()
+    lazy var broadcast = AudienceBroadcast(session: self)
     let notes = Deck()
     let audience = Deck()
     let reader = SlideReader()

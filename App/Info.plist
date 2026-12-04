@@ -13,9 +13,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.10</string>
+	<string>1.11</string>
 	<key>CFBundleVersion</key>
-	<string>13</string>
+	<string>14</string>
 	<key>CFBundleDisplayName</key>
     <string>$(SLIDES_DISPLAY_NAME)</string>
     <key>SlidesMode</key>
@@ -23,8 +23,8 @@
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>لربط جهاز العرض بجهاز التحكم عبر البلوتوث.</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>للعثور على جهاز العرض وإرسال أوامر الريموت على الشبكة المحلية.</string>
-    <key>NSBonjourServices</key><array><string>_slides-ctrl._tcp</string></array>
+    <string>للعثور على الشاشات وبث شريحة الجمهور وربط جهاز التحكم على شبكة Wi-Fi المحلية.</string>
+    <key>NSBonjourServices</key><array><string>_slides-ctrl._tcp</string><string>_googlecast._tcp</string><string>_CC1AD845._googlecast._tcp</string></array>
     <key>UIBackgroundModes</key>
     <array><string>bluetooth-central</string><string>bluetooth-peripheral</string></array>
     <key>LSRequiresIPhoneOS</key>

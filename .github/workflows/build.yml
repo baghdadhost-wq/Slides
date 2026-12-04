@@ -8,7 +8,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build for iPhone and iPad
-        run: xcodebuild -project Slides.xcodeproj -target Slides -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/build"
+        run: xcodebuild -project Slides.xcodeproj -scheme Slides -destination "generic/platform=iOS" -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/build"
       - name: Package unsigned app
         run: |
           mkdir Payload
@@ -20,7 +20,7 @@ jobs:
           path: Slides-unsigned.ipa
       - name: Build standalone Slides Remote
         run: |
-          xcodebuild -project Slides.xcodeproj -target Slides -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO PRODUCT_NAME=SlidesRemote PRODUCT_BUNDLE_IDENTIFIER=com.baghdadhost.slides.remote SLIDES_MODE=remote SLIDES_DISPLAY_NAME="Slides Remote" CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/companion"
+          xcodebuild -project Slides.xcodeproj -scheme Slides -destination "generic/platform=iOS" -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO SLIDES_PRODUCT=SlidesRemote SLIDES_IDENTIFIER=com.baghdadhost.slides.remote SLIDES_MODE=remote SLIDES_DISPLAY_NAME="Slides Remote" CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/companion"
           mkdir -p RemotePackage/Payload
           cp -R "$RUNNER_TEMP/companion/SlidesRemote.app" RemotePackage/Payload/
           cd RemotePackage
