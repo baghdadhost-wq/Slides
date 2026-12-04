@@ -16,7 +16,11 @@ final class AudienceBroadcast: NSObject, ObservableObject, GCKSessionManagerList
     private var generation = 0
     private var latestFrame: URL?
     private var server: AudienceHTTP?
-    private var task: Task<Void, Never>?
+    private var video: AudienceVideo?
+    private var hlsReady = false
+    private var castLoaded = false
+    private var dlnaLoaded = false
+    private var liveDLNA = true
     private var feed: AnyCancellable?
     private var request: GCKRequest?
     private var image: UIImage?
@@ -47,16 +51,22 @@ final class AudienceBroadcast: NSObject, ObservableObject, GCKSessionManagerList
                 }
             }
         }
+        http.playable = { [weak self, weak http] in
+            Task { @MainActor in
+                guard let self, let http, self.server === http else { return }
+                self.hlsReady = true; self.loadCast()
+            }
+        }
         http.start()
     }
-    func connectDLNA(_ address: String) {
+    func connectDLNA(_ address: String, live: Bool) {
         guard !connecting, renderer == nil else { return }
         connecting = true; message = ""
         connectionTask = Task {
             do {
                 let device = try await DLNARenderer.connect(address)
                 try Task.checkCancellation()
-                renderer = device; connecting = false
+                liveDLNA = live; dlnaLoaded = false; renderer = device; connecting = false
                 start(); refresh()
             } catch {
                 if !Task.isCancelled { connecting = false; message = error.localizedDescription }
@@ -84,11 +94,12 @@ final class AudienceBroadcast: NSObject, ObservableObject, GCKSessionManagerList
 
     private func deliverLatest() {
         guard delivery == nil, let device = renderer, let next = latestFrame else { return }
+        let live = liveDLNA
         let activeGeneration = generation
         latestFrame = nil
         delivery = Task {
-            do { try await device.display(next) }
-            catch { if generation == activeGeneration { message = error.localizedDescription } }
+            do { try await device.display(next, live: live) }
+            catch { if generation == activeGeneration { message = live ? "تعذر تشغيل الفيديو المباشر. افصل التلفزيون واختر وضع الصور للتوافق. " + error.localizedDescription : error.localizedDescription } }
             if generation == activeGeneration {
                 delivery = nil
                 deliverLatest()
@@ -100,12 +111,11 @@ final class AudienceBroadcast: NSObject, ObservableObject, GCKSessionManagerList
         disconnectDLNA()
         if casting { manager.endSessionAndStopCasting(true) }
         casting = false; enabled = false
-        task?.cancel(); task = nil; request = nil
+        video?.stop(); video = nil; hlsReady = false; castLoaded = false; request = nil
         server?.stop(); server = nil; url = nil
     }
     private func refresh() {
         guard let server, let url else { return }
-        task?.cancel()
         let frame: UIImage
         if let image { frame = image }
         else {
@@ -114,28 +124,40 @@ final class AudienceBroadcast: NSObject, ObservableObject, GCKSessionManagerList
             }
         }
         if let jpeg = frame.jpegData(compressionQuality: 0.88) { server.publish(jpeg)
-            if renderer != nil {
+            if renderer != nil && !liveDLNA {
                 latestFrame = url.appendingPathComponent("slide.jpg").appending(queryItems: [URLQueryItem(name: "v", value: UUID().uuidString)])
                 deliverLatest()
             }
         }
-        guard casting, let media = manager.currentCastSession?.remoteMediaClient else { return }
-        task = Task {
-            do {
-                let bytes = try await Self.movie(frame)
-                try Task.checkCancellation()
-                let name = UUID().uuidString + ".mp4"
-                server.publishMovie(name, bytes)
-                let info = GCKMediaInformationBuilder(contentURL: url.appendingPathComponent(name))
-                info.contentType = "video/mp4"; info.streamType = .buffered
-                let data = GCKMediaLoadRequestDataBuilder()
-                data.mediaInformation = info.build()
-                let load = media.loadMedia(with: data.build())
-                request = load; load.delegate = self
-            } catch {
-                if !Task.isCancelled { message = error.localizedDescription }
+        if casting || (renderer != nil && liveDLNA) {
+            if video == nil {
+                let encoder = AudienceVideo()
+                encoder.output = { [weak server] bytes, pts, key in server?.publishVideo(bytes, pts: pts, key: key) }
+                encoder.failed = { [weak self, weak encoder] in
+                    Task { @MainActor in
+                        guard let self, let encoder, self.video === encoder else { return }
+                        self.message = "تعذر ترميز الفيديو المباشر. أوقف البث الشبكي وأعد تشغيله."
+                    }
+                }
+                video = encoder
+                encoder.update(frame.cgImage); encoder.start()
+            } else { video?.update(frame.cgImage) }
+            if renderer != nil && liveDLNA && !dlnaLoaded {
+                dlnaLoaded = true
+                latestFrame = url.appendingPathComponent("live.ts")
+                deliverLatest()
             }
+            loadCast()
         }
+    }
+    private func loadCast() {
+        guard casting, hlsReady, !castLoaded, let url, let media = manager.currentCastSession?.remoteMediaClient else { return }
+        let info = GCKMediaInformationBuilder(contentURL: url.appendingPathComponent("live.m3u8"))
+        info.contentType = "application/x-mpegURL"; info.streamType = .live
+        let data = GCKMediaLoadRequestDataBuilder()
+        data.mediaInformation = info.build()
+        let load = media.loadMedia(with: data.build())
+        castLoaded = true; request = load; load.delegate = self
     }
     func request(_ request: GCKRequest, didFailWithError error: GCKError) {
         if self.request === request { message = error.localizedDescription }
@@ -143,52 +165,11 @@ final class AudienceBroadcast: NSObject, ObservableObject, GCKSessionManagerList
     func sessionManager(_ sessionManager: GCKSessionManager, didStart session: GCKSession) { connected() }
     func sessionManager(_ sessionManager: GCKSessionManager, didResumeSession session: GCKSession) { connected() }
     func sessionManager(_ sessionManager: GCKSessionManager, didEnd session: GCKSession, withError error: Error?) {
-        casting = false; task?.cancel()
+        casting = false; castLoaded = false
         if let error { message = error.localizedDescription }
     }
-    private func connected() { casting = true; start(); refresh() }
+    private func connected() { castLoaded = false; casting = true; start(); refresh() }
 
-    // Two identical H.264 frames keep even receivers without still-image playback
-    // on the current page until the next LOAD. No microphone or audio track.
-    private static func movie(_ image: UIImage) async throws -> Data {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
-        let w = 1920, h = 1080
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: w, AVVideoHeightKey: h])
-        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
-        writer.add(input); writer.shouldOptimizeForNetworkUse = true
-        guard writer.startWriting() else { throw writer.error ?? SlideError("تعذر تجهيز البث.") }
-        writer.startSession(atSourceTime: .zero)
-        var pixel: CVPixelBuffer?
-        guard CVPixelBufferCreate(nil, w, h, kCVPixelFormatType_32BGRA, [kCVPixelBufferCGImageCompatibilityKey: true, kCVPixelBufferCGBitmapContextCompatibilityKey: true] as CFDictionary, &pixel) == kCVReturnSuccess,
-              let pixel, let cg = image.cgImage else { writer.cancelWriting(); throw SlideError("تعذر تجهيز الصورة.") }
-        CVPixelBufferLockBaseAddress(pixel, [])
-        let ctx = CGContext(data: CVPixelBufferGetBaseAddress(pixel), width: w, height: h, bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(pixel), space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
-        guard let ctx else { CVPixelBufferUnlockBaseAddress(pixel, []); writer.cancelWriting(); throw SlideError("تعذر رسم الشريحة.") }
-        ctx.setFillColor(UIColor.black.cgColor); ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
-        let scale = min(CGFloat(w) / CGFloat(cg.width), CGFloat(h) / CGFloat(cg.height))
-        let width = CGFloat(cg.width) * scale, height = CGFloat(cg.height) * scale
-        ctx.draw(cg, in: CGRect(x: (CGFloat(w)-width)/2, y: (CGFloat(h)-height)/2, width: width, height: height))
-        CVPixelBufferUnlockBaseAddress(pixel, [])
-        do {
-            for tick in [0, 86400] {
-                let deadline = Date().addingTimeInterval(8)
-                while !input.isReadyForMoreMediaData {
-                    guard writer.status == .writing, Date() < deadline else { throw writer.error ?? SlideError("تعذر ترميز البث.") }
-                    try await Task.sleep(nanoseconds: 10_000_000)
-                }
-                try Task.checkCancellation()
-                guard adaptor.append(pixel, withPresentationTime: CMTime(value: Int64(tick), timescale: 1)) else { throw writer.error ?? SlideError("تعذر ترميز الشريحة.") }
-            }
-            input.markAsFinished()
-            writer.endSession(atSourceTime: CMTime(value: 86401, timescale: 1))
-            await writer.finishWriting()
-            guard writer.status == .completed else { throw writer.error ?? SlideError("تعذر إكمال البث.") }
-            return try Data(contentsOf: url)
-        } catch { if writer.status == .writing { writer.cancelWriting() }; throw error }
-    }
 }
 
 private struct CastPicker: UIViewRepresentable {
@@ -198,6 +179,7 @@ private struct CastPicker: UIViewRepresentable {
 
 struct BroadcastOptions: View {
     @ObservedObject var broadcast: AudienceBroadcast
+    @AppStorage("liveDLNA") private var liveDLNA = true
     @State private var searchID = UUID()
     @State private var devices: [DLNARenderer] = []
     @State private var searchStatus = ""
@@ -215,10 +197,14 @@ struct BroadcastOptions: View {
                         Text(device.name)
                         Button("قطع اتصال DLNA") { broadcast.disconnectDLNA() }
                     } else {
+                        Picker("طريقة العرض", selection: $liveDLNA) {
+                            Text("بث فيديو مباشر").tag(true)
+                            Text("صور للتوافق").tag(false)
+                        }.disabled(broadcast.connecting)
                         ForEach(devices, id: \.control) { device in
                             Button {
                                 dlnaAddress = device.location.absoluteString
-                                broadcast.connectDLNA(dlnaAddress)
+                                broadcast.connectDLNA(dlnaAddress, live: liveDLNA)
                             } label: {
                                 VStack(alignment: .leading) {
                                     Text(device.name)
@@ -234,7 +220,7 @@ struct BroadcastOptions: View {
                             .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                             .environment(\.layoutDirection, .leftToRight)
                         if broadcast.connecting { Button("إلغاء الاتصال") { broadcast.disconnectDLNA() } }
-                        else { Button("الاتصال بالتلفزيون") { broadcast.connectDLNA(dlnaAddress) }.disabled(dlnaAddress.isEmpty) }
+                        else { Button("الاتصال بالتلفزيون") { broadcast.connectDLNA(dlnaAddress, live: liveDLNA) }.disabled(dlnaAddress.isEmpty) }
                     }
                 }
                 .task(id: searchID) {

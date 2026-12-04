@@ -11,6 +11,12 @@ jobs:
         run: |
           swiftc App/DLNARenderer.swift Tests/DLNASmoke.swift -o "$RUNNER_TEMP/dlna-smoke"
           python3 Tests/dlna_receiver.py "$RUNNER_TEMP/dlna-smoke"
+      - name: Decode live audience changes through DLNA and HLS
+        run: |
+          swiftc App/AudienceHTTP.swift App/AudienceVideo.swift Tests/LiveVideoSmoke.swift -o "$RUNNER_TEMP/live-video"
+          python3 -m venv "$RUNNER_TEMP/video-test"
+          "$RUNNER_TEMP/video-test/bin/pip" install imageio-ffmpeg==0.6.0
+          "$RUNNER_TEMP/video-test/bin/python" Tests/live_video.py "$RUNNER_TEMP/live-video"
       - name: Build for iPhone and iPad
         run: xcodebuild -project Slides.xcodeproj -scheme Slides -destination "generic/platform=iOS" -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/build"
       - name: Package unsigned app

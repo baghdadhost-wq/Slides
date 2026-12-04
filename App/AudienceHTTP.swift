@@ -11,15 +11,22 @@ final class AudienceHTTP {
     private var pendingHeaders = Set<UUID>()
     private var frame = Data()
     private var revision = 0
-    private var movie: (String, Data)?
+    private var mux = AudienceTransport()
+    private var units: [(id: Int, bytes: Data, key: Bool)] = []
+    private var unitID = 0
+    private var segmentStart: Int64?
+    private var segment = Data()
+    private var sequence = 0
+    private var segments: [(id: Int, duration: Double, bytes: Data)] = []
+    var playable: (() -> Void)?
     var ready: ((Result<URL, Error>) -> Void)?
 
-    func start() {
+    func start(loopback: Bool = false) {
         queue.async {
             do {
-                guard let ip = Self.wifiAddress() else { throw NSError(domain: "Slides", code: 1, userInfo: [NSLocalizedDescriptionKey: "اتصل بشبكة Wi-Fi مشتركة مع الشاشة."]) }
+                guard let ip = loopback ? "127.0.0.1" : Self.wifiAddress() else { throw NSError(domain: "Slides", code: 1, userInfo: [NSLocalizedDescriptionKey: "اتصل بشبكة Wi-Fi مشتركة مع الشاشة."]) }
                 let params = NWParameters.tcp
-                params.requiredInterfaceType = .wifi
+                params.requiredInterfaceType = loopback ? .loopback : .wifi
                 let server = try NWListener(using: params)
                 self.listener = server
                 server.newConnectionHandler = { [weak self] in self?.accept($0) }
@@ -40,11 +47,54 @@ final class AudienceHTTP {
         queue.async {
             self.listener?.cancel(); self.listener = nil
             for connection in self.connections.values { connection.cancel() }
-            self.connections.removeAll(); self.frame = Data(); self.movie = nil
+            self.connections.removeAll(); self.frame = Data(); self.units.removeAll(); self.segments.removeAll(); self.segment = Data()
         }
     }
     func publish(_ image: Data) { queue.async { self.frame = image; self.revision += 1 } }
-    func publishMovie(_ name: String, _ bytes: Data) { queue.async { self.movie = (name, bytes) } }
+    func publishVideo(_ frame: Data, pts: Int64, key: Bool) {
+        queue.async {
+            guard self.listener != nil else { return }
+            if key {
+                if let start = self.segmentStart, !self.segment.isEmpty {
+                    self.segments.append((self.sequence, Double(pts - start) / 90000, self.segment))
+                    self.sequence += 1
+                    if self.segments.count > 8 { self.segments.removeFirst() }
+                    if self.sequence == 3 { self.playable?() }
+                }
+                self.segment = Data(); self.segmentStart = pts
+            }
+            guard self.segmentStart != nil else { return }
+            let bytes = self.mux.packetize(frame, pts: pts, key: key)
+            self.segment.append(bytes)
+            self.units.append((self.unitID, bytes, key)); self.unitID += 1
+            if self.units.count > 100 { self.units.removeFirst() }
+        }
+    }
+
+    private func sendVideo(_ connection: NWConnection, next: Int?) {
+        guard listener != nil, case .ready = connection.state else { connection.cancel(); return }
+        let unit: (id: Int, bytes: Data, key: Bool)?
+        if let next, let first = units.first, next >= first.id {
+            let index = next - first.id
+            unit = index < units.count ? units[index] : nil
+        } else { unit = units.last(where: { $0.key }) }
+        guard let unit else {
+            queue.asyncAfter(deadline: .now() + .milliseconds(20)) { [weak self] in self?.sendVideo(connection, next: next) }
+            return
+        }
+        connection.send(content: unit.bytes, completion: .contentProcessed { [weak self] error in
+            if error != nil { connection.cancel() } else { self?.sendVideo(connection, next: unit.id + 1) }
+        })
+    }
+
+    private var playlist: Data {
+        let target = 2
+        var lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:\(target)", "#EXT-X-MEDIA-SEQUENCE:\(segments.first?.id ?? 0)", "#EXT-X-INDEPENDENT-SEGMENTS"]
+        for part in segments {
+            lines.append("#EXTINF:\(part.duration),"); lines.append("part-\(part.id).ts")
+        }
+        return Data((lines.joined(separator: "\n") + "\n").utf8)
+    }
 
     private static func wifiAddress() -> String? {
         var list: UnsafeMutablePointer<ifaddrs>?
@@ -92,7 +142,7 @@ final class AudienceHTTP {
             let path = String(parts[1].prefix { $0 != "?" })
             let base = "/" + token + "/"
             if parts[0] == "OPTIONS" {
-                if let (name, _) = movie, path == base + name { status = "204 No Content"; headers = Self.castHeaders }
+                if path.hasPrefix(base) { status = "204 No Content"; headers = Self.castHeaders }
             } else if path == base {
                 body = Data(Self.page.utf8); mime = "text/html; charset=utf-8"; status = "200 OK"
             } else if path == base + "live.mjpg" {
@@ -105,21 +155,17 @@ final class AudienceHTTP {
                 body = Data(String(revision).utf8); status = "200 OK"
             } else if path == base + "slide.jpg", !frame.isEmpty {
                 body = frame; mime = "image/jpeg"; status = "200 OK"; headers = "transferMode.dlna.org: Interactive\r\n"
-            } else if let (name, bytes) = movie, path == base + name {
-                body = bytes; mime = "video/mp4"; status = "200 OK"; headers = Self.castHeaders + "Accept-Ranges: bytes\r\n"
-                if let range = lines.first(where: { $0.lowercased().hasPrefix("range:") }) {
-                    let spec = range.dropFirst(6).trimmingCharacters(in: .whitespaces)
-                    let pair = spec.dropFirst(6).split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
-                    let length = bytes.count
-                    if spec.hasPrefix("bytes="), pair.count == 2, let a = Int(pair[0]), a >= 0, a < length,
-                       let b = pair[1].isEmpty ? length - 1 : Int(pair[1]), b >= a {
-                        let end = min(b, length - 1)
-                        status = "206 Partial Content"; headers += "Content-Range: bytes \(a)-\(end)/\(length)\r\n"
-                        body = bytes.subdata(in: a..<(end + 1))
-                    } else {
-                        status = "416 Range Not Satisfiable"; headers += "Content-Range: bytes */\(length)\r\n"; body = Data()
-                    }
-                }
+            } else if path == base + "live.ts" {
+                let features = "DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000"
+                let reply = "HTTP/1.1 200 OK\r\nContent-Type: video/mpeg\r\ntransferMode.dlna.org: Streaming\r\ncontentFeatures.dlna.org: \(features)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+                c.send(content: Data(reply.utf8), completion: .contentProcessed { [weak self] error in
+                    if head || error != nil { c.cancel() } else { self?.sendVideo(c, next: nil) }
+                })
+                return
+            } else if path == base + "live.m3u8" {
+                body = playlist; status = "200 OK"; mime = "application/vnd.apple.mpegurl"; headers = Self.castHeaders
+            } else if let part = segments.first(where: { path == base + "part-\($0.id).ts" }) {
+                body = part.bytes; status = "200 OK"; mime = "video/mp2t"; headers = Self.castHeaders
             }
         }
         var response = Data("HTTP/1.1 \(status)\r\nContent-Type: \(mime)\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\(headers)\r\n".utf8)

@@ -10,6 +10,7 @@ enum DLNASmoke {
         for revision in 1...2 {
             try await receiver.display(URL(string: "http://127.0.0.1/slide.jpg?v=\(revision)&test=1")!)
         }
+        try await receiver.display(URL(string: "http://127.0.0.1/live.ts")!, live: true)
         try await receiver.stop()
     }
 }

@@ -34,7 +34,10 @@ class Receiver(BaseHTTPRequestHandler):
             image = action.findtext("CurrentURI")
             item = ET.fromstring(action.findtext("CurrentURIMetaData")).find("{*}item")
             resource = item.find("{*}res")
-            assert resource.text == image and resource.attrib["protocolInfo"] == "http-get:*:image/jpeg:*"
+            live = image.endswith("/live.ts")
+            mime = "video/mpeg" if live else "image/jpeg"
+            assert item.findtext("{*}class") == ("object.item.videoItem" if live else "object.item.imageItem.photo")
+            assert resource.text == image and resource.attrib["protocolInfo"] == f"http-get:*:{mime}:*"
             slides.append(image)
         if name == "Play":
             assert action.findtext("Speed") == "1"
@@ -56,5 +59,5 @@ with HTTPServer(("127.0.0.1", 0), Receiver) as server:
         threading.Thread(target=reply, daemon=True).start()
         subprocess.run([sys.argv[1], location, str(discovery.getsockname()[1])], check=True, timeout=25)
     server.shutdown()
-assert actions == ["SetAVTransportURI", "Play"] * 2 + ["Stop"]
-assert slides == [f"http://127.0.0.1/slide.jpg?v={revision}&test=1" for revision in [1, 2]]
+assert actions == ["SetAVTransportURI", "Play"] * 3 + ["Stop"]
+assert slides == [f"http://127.0.0.1/slide.jpg?v={revision}&test=1" for revision in [1, 2]] + ["http://127.0.0.1/live.ts"]

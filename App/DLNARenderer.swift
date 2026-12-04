@@ -106,9 +106,11 @@ struct DLNARenderer {
         return Array(results)
     }
 
-    func display(_ image: URL) async throws {
+    func display(_ image: URL, live: Bool = false) async throws {
+        let mediaClass = live ? "object.item.videoItem" : "object.item.imageItem.photo"
+        let mime = live ? "video/mpeg" : "image/jpeg"
         let uri = Self.escape(image.absoluteString)
-        let metadata = "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\"><item id=\"1\" parentID=\"0\" restricted=\"1\"><dc:title>Slides</dc:title><upnp:class>object.item.imageItem.photo</upnp:class><res protocolInfo=\"http-get:*:image/jpeg:*\">\(uri)</res></item></DIDL-Lite>"
+        let metadata = "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\"><item id=\"1\" parentID=\"0\" restricted=\"1\"><dc:title>Slides</dc:title><upnp:class>\(mediaClass)</upnp:class><res protocolInfo=\"http-get:*:\(mime):*\">\(uri)</res></item></DIDL-Lite>"
         try await command("SetAVTransportURI", "<CurrentURI>\(uri)</CurrentURI><CurrentURIMetaData>\(Self.escape(metadata))</CurrentURIMetaData>")
         try await command("Play", "<Speed>1</Speed>")
     }
@@ -128,7 +130,7 @@ struct DLNARenderer {
         request.httpBody = Data("<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:\(action) xmlns:u=\"\(service)\"><InstanceID>0</InstanceID>\(arguments)</u:\(action)></s:Body></s:Envelope>".utf8)
         let (_, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw RendererError("رفض التلفزيون أمر DLNA ‏\(action). تحقق من دعم عرض صور JPEG.")
+            throw RendererError("رفض التلفزيون أمر DLNA ‏\(action). تحقق من صيغة العرض المدعومة في التلفزيون.")
         }
     }
 }
