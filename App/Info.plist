@@ -24,6 +24,7 @@
     <string>لربط جهاز العرض بجهاز التحكم عبر البلوتوث.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>للعثور على الشاشات وبث شريحة الجمهور وربط جهاز التحكم على شبكة Wi-Fi المحلية.</string>
+    <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
     <key>NSBonjourServices</key><array><string>_slides-ctrl._tcp</string><string>_googlecast._tcp</string><string>_CC1AD845._googlecast._tcp</string></array>
     <key>UIBackgroundModes</key>
     <array><string>bluetooth-central</string><string>bluetooth-peripheral</string></array>

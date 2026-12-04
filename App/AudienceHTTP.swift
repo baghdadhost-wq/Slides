@@ -8,6 +8,7 @@ final class AudienceHTTP {
     private let token = UUID().uuidString
     private var listener: NWListener?
     private var connections: [UUID: NWConnection] = [:]
+    private var pendingHeaders = Set<UUID>()
     private var frame = Data()
     private var revision = 0
     private var movie: (String, Data)?
@@ -67,17 +68,19 @@ final class AudienceHTTP {
             switch state { case .cancelled, .failed: self?.connections[id] = nil; default: break }
         }
         c.start(queue: queue)
-        queue.asyncAfter(deadline: .now() + 10) { [weak c] in c?.cancel() }
-        receive(c, Data())
+        pendingHeaders.insert(id)
+        queue.asyncAfter(deadline: .now() + 10) { [weak self, weak c] in if self?.pendingHeaders.remove(id) != nil { c?.cancel() } }
+        receive(c, Data(), id)
     }
-    private func receive(_ c: NWConnection, _ partial: Data) {
+    private func receive(_ c: NWConnection, _ partial: Data, _ id: UUID) {
         c.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] chunk, _, ended, error in
             guard let self, error == nil, let chunk else { c.cancel(); return }
             let data = partial + chunk
             guard data.count <= 16384 else { c.cancel(); return }
             if let end = data.range(of: Data("\r\n\r\n".utf8)) {
+                self.pendingHeaders.remove(id)
                 self.respond(c, String(decoding: data[..<end.lowerBound], as: UTF8.self))
-            } else if ended { c.cancel() } else { self.receive(c, data) }
+            } else if ended { c.cancel() } else { self.receive(c, data, id) }
         }
     }
     private func respond(_ c: NWConnection, _ request: String) {
@@ -92,10 +95,16 @@ final class AudienceHTTP {
                 if let (name, _) = movie, path == base + name { status = "204 No Content"; headers = Self.castHeaders }
             } else if path == base {
                 body = Data(Self.page.utf8); mime = "text/html; charset=utf-8"; status = "200 OK"
+            } else if path == base + "live.mjpg" {
+                let header = Data("HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=slides\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".utf8)
+                c.send(content: header, completion: .contentProcessed { [weak self] error in
+                    if error != nil || head { c.cancel() } else { self?.stream(c) }
+                })
+                return
             } else if path == base + "version" {
                 body = Data(String(revision).utf8); status = "200 OK"
             } else if path == base + "slide.jpg", !frame.isEmpty {
-                body = frame; mime = "image/jpeg"; status = "200 OK"
+                body = frame; mime = "image/jpeg"; status = "200 OK"; headers = "transferMode.dlna.org: Interactive\r\n"
             } else if let (name, bytes) = movie, path == base + name {
                 body = bytes; mime = "video/mp4"; status = "200 OK"; headers = Self.castHeaders + "Accept-Ranges: bytes\r\n"
                 if let range = lines.first(where: { $0.lowercased().hasPrefix("range:") }) {
@@ -116,6 +125,20 @@ final class AudienceHTTP {
         var response = Data("HTTP/1.1 \(status)\r\nContent-Type: \(mime)\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\(headers)\r\n".utf8)
         if !head { response.append(body) }
         c.send(content: response, completion: .contentProcessed { _ in c.cancel() })
+    }
+    private func stream(_ c: NWConnection) {
+        guard listener != nil, case .ready = c.state else { c.cancel(); return }
+        let again: () -> Void = { [weak self, weak c] in
+            self?.queue.asyncAfter(deadline: .now() + 0.5) { [weak self, weak c] in
+                if let c { self?.stream(c) }
+            }
+        }
+        guard !frame.isEmpty else { again(); return }
+        var part = Data("--slides\r\nContent-Type: image/jpeg\r\nContent-Length: \(frame.count)\r\n\r\n".utf8)
+        part.append(frame); part.append(Data("\r\n".utf8))
+        c.send(content: part, completion: .contentProcessed { error in
+            if error != nil { c.cancel() } else { again() }
+        })
     }
     private static let castHeaders = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: Range\r\nAccess-Control-Expose-Headers: Content-Range, Accept-Ranges\r\n"
     private static let page = """

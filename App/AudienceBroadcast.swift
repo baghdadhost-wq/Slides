@@ -9,6 +9,12 @@ final class AudienceBroadcast: NSObject, ObservableObject, GCKSessionManagerList
     @Published private(set) var enabled = false
     @Published private(set) var casting = false
     @Published private(set) var message = ""
+    @Published private(set) var renderer: DLNARenderer?
+    @Published private(set) var connecting = false
+    private var connectionTask: Task<Void, Never>?
+    private var delivery: Task<Void, Never>?
+    private var generation = 0
+    private var latestFrame: URL?
     private var server: AudienceHTTP?
     private var task: Task<Void, Never>?
     private var feed: AnyCancellable?
@@ -43,7 +49,55 @@ final class AudienceBroadcast: NSObject, ObservableObject, GCKSessionManagerList
         }
         http.start()
     }
+    func connectDLNA(_ address: String) {
+        guard !connecting, renderer == nil else { return }
+        connecting = true; message = ""
+        connectionTask = Task {
+            do {
+                let device = try await DLNARenderer.connect(address)
+                try Task.checkCancellation()
+                renderer = device; connecting = false
+                start(); refresh()
+            } catch {
+                if !Task.isCancelled { connecting = false; message = error.localizedDescription }
+            }
+        }
+    }
+
+    func disconnectDLNA() {
+        connectionTask?.cancel(); connecting = false
+        latestFrame = nil
+        let previous = delivery
+        if let device = renderer {
+            generation += 1
+            let stoppedGeneration = generation
+            renderer = nil
+            delivery = Task {
+                await previous?.value
+                try? await device.stop()
+                guard self.generation == stoppedGeneration else { return }
+                self.delivery = nil
+                self.deliverLatest()
+            }
+        }
+    }
+
+    private func deliverLatest() {
+        guard delivery == nil, let device = renderer, let next = latestFrame else { return }
+        let activeGeneration = generation
+        latestFrame = nil
+        delivery = Task {
+            do { try await device.display(next) }
+            catch { if generation == activeGeneration { message = error.localizedDescription } }
+            if generation == activeGeneration {
+                delivery = nil
+                deliverLatest()
+            }
+        }
+    }
+
     func stop() {
+        disconnectDLNA()
         if casting { manager.endSessionAndStopCasting(true) }
         casting = false; enabled = false
         task?.cancel(); task = nil; request = nil
@@ -59,7 +113,12 @@ final class AudienceBroadcast: NSObject, ObservableObject, GCKSessionManagerList
                 UIColor.black.setFill(); ctx.fill(CGRect(x: 0, y: 0, width: 16, height: 9))
             }
         }
-        if let jpeg = frame.jpegData(compressionQuality: 0.88) { server.publish(jpeg) }
+        if let jpeg = frame.jpegData(compressionQuality: 0.88) { server.publish(jpeg)
+            if renderer != nil {
+                latestFrame = url.appendingPathComponent("slide.jpg").appending(queryItems: [URLQueryItem(name: "v", value: UUID().uuidString)])
+                deliverLatest()
+            }
+        }
         guard casting, let media = manager.currentCastSession?.remoteMediaClient else { return }
         task = Task {
             do {
@@ -139,6 +198,7 @@ private struct CastPicker: UIViewRepresentable {
 
 struct BroadcastOptions: View {
     @ObservedObject var broadcast: AudienceBroadcast
+    @AppStorage("dlnaDeviceAddress") private var dlnaAddress = ""
     @Environment(\.dismiss) var dismiss
     var body: some View {
         NavigationStack {
@@ -146,10 +206,24 @@ struct BroadcastOptions: View {
                 Section("Chromecast و Google TV") {
                     HStack { Text(broadcast.casting ? "Google Cast متصل" : "اختيار جهاز Google Cast"); Spacer(); CastPicker().frame(width: 48, height: 44) }
                 }
+                Section("تلفزيون DLNA / UPnP") {
+                    if let device = broadcast.renderer {
+                        Text(device.name)
+                        Button("قطع اتصال DLNA") { broadcast.disconnectDLNA() }
+                    } else {
+                        Text("أدخل عنوان IP من إعدادات شبكة التلفزيون، أو رابط وصف UPnP إذا كان متوفرا.")
+                        TextField("192.168.1.20", text: $dlnaAddress)
+                            .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .environment(\.layoutDirection, .leftToRight)
+                        if broadcast.connecting { Button("إلغاء الاتصال") { broadcast.disconnectDLNA() } }
+                        else { Button("الاتصال بالتلفزيون") { broadcast.connectDLNA(dlnaAddress) }.disabled(dlnaAddress.isEmpty) }
+                    }
+                }
                 Section("متصفح التلفزيون أو الحاسوب") {
                     if let url = broadcast.url {
                         Text("افتح هذا الرابط على الشاشة ضمن شبكة Wi-Fi نفسها.")
                         Text(url.absoluteString).environment(\.layoutDirection, .leftToRight).textSelection(.enabled)
+                        ShareLink(item: url.appendingPathComponent("live.mjpg")) { Label("مشاركة رابط MJPEG لـ VLC أو OBS", systemImage: "video") }
                         ShareLink(item: url) { Label("مشاركة الرابط", systemImage: "square.and.arrow.up") }
                     } else { Button("إنشاء رابط عرض محلي") { broadcast.start() }.disabled(broadcast.enabled) }
                 }
