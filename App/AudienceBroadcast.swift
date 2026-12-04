@@ -21,6 +21,8 @@ final class AudienceBroadcast: NSObject, ObservableObject, GCKSessionManagerList
     private var castLoaded = false
     private var dlnaLoaded = false
     private var liveDLNA = true
+    private var videoSettings = VideoSettings.default
+    private var lastRestart = Date.distantPast
     private var feed: AnyCancellable?
     private var request: GCKRequest?
     private var image: UIImage?
@@ -59,15 +61,15 @@ final class AudienceBroadcast: NSObject, ObservableObject, GCKSessionManagerList
         }
         http.start()
     }
-    func connectDLNA(_ address: String, live: Bool) {
+    func connectDLNA(_ address: String, live: Bool, settings: VideoSettings = .default) {
         guard !connecting, renderer == nil else { return }
         connecting = true; message = ""
         connectionTask = Task {
             do {
                 let device = try await DLNARenderer.connect(address)
                 try Task.checkCancellation()
-                liveDLNA = live; dlnaLoaded = false; renderer = device; connecting = false
-                start(); refresh()
+                liveDLNA = live; videoSettings = settings; dlnaLoaded = false; renderer = device; connecting = false
+                start(); server?.setPadding(settings.paddingPackets); refresh()
             } catch {
                 if !Task.isCancelled { connecting = false; message = error.localizedDescription }
             }
@@ -90,6 +92,25 @@ final class AudienceBroadcast: NSObject, ObservableObject, GCKSessionManagerList
                 self.deliverLatest()
             }
         }
+        if !casting { releaseVideo() }
+    }
+
+    private func releaseVideo() {
+        guard video != nil else { return }
+        video?.stop(); video = nil
+        hlsReady = false; castLoaded = false; dlnaLoaded = false
+        server?.resetVideo()
+    }
+
+    private func restartVideo() {
+        guard video != nil else { return }
+        guard Date().timeIntervalSince(lastRestart) > 3 else {
+            message = "تعذر ترميز الفيديو المباشر. أوقف البث الشبكي وأعد تشغيله."
+            return
+        }
+        lastRestart = Date()
+        releaseVideo()
+        refresh()
     }
 
     private func deliverLatest() {
@@ -125,12 +146,12 @@ final class AudienceBroadcast: NSObject, ObservableObject, GCKSessionManagerList
         }
         if casting || (renderer != nil && liveDLNA) {
             if video == nil {
-                let encoder = AudienceVideo()
+                let encoder = AudienceVideo(videoSettings)
                 encoder.output = { [weak server] bytes, pts, key in server?.publishVideo(bytes, pts: pts, key: key) }
                 encoder.failed = { [weak self, weak encoder] in
                     Task { @MainActor in
                         guard let self, let encoder, self.video === encoder else { return }
-                        self.message = "تعذر ترميز الفيديو المباشر. أوقف البث الشبكي وأعد تشغيله."
+                        self.restartVideo()
                     }
                 }
                 video = encoder
@@ -180,6 +201,13 @@ private struct CastPicker: UIViewRepresentable {
 struct BroadcastOptions: View {
     @ObservedObject var broadcast: AudienceBroadcast
     @AppStorage("liveDLNA") private var liveDLNA = true
+    @AppStorage("videoHeight") private var videoHeight = 1080
+    @AppStorage("videoFPS") private var videoFPS = 30
+    @AppStorage("videoMbps") private var videoMbps = 4
+    @AppStorage("videoPadding") private var videoPadding = 180
+    private var videoSettings: VideoSettings {
+        VideoSettings(height: videoHeight, fps: videoFPS, megabits: videoMbps, paddingKBps: videoPadding)
+    }
     @State private var searchID = UUID()
     @State private var devices: [DLNARenderer] = []
     @State private var searchStatus = ""
@@ -201,10 +229,29 @@ struct BroadcastOptions: View {
                             Text("بث فيديو مباشر").tag(true)
                             Text("صور للتوافق").tag(false)
                         }.disabled(broadcast.connecting)
+                        if liveDLNA {
+                            Picker("الدقة", selection: $videoHeight) {
+                                Text("360p").tag(360)
+                                Text("720p").tag(720)
+                                Text("1080p").tag(1080)
+                            }.disabled(broadcast.connecting)
+                            Picker("عدد الفريمات", selection: $videoFPS) {
+                                ForEach([5, 10, 15, 24, 30], id: \.self) { Text("\($0) fps").tag($0) }
+                            }.disabled(broadcast.connecting)
+                            Picker("معدل البيانات", selection: $videoMbps) {
+                                ForEach([1, 2, 4, 6, 8, 12], id: \.self) { Text("\($0) Mbps").tag($0) }
+                            }.disabled(broadcast.connecting)
+                            Picker("حشو البيانات للتلفزيون", selection: $videoPadding) {
+                                Text("بدون").tag(0)
+                                Text("عادي").tag(180)
+                                Text("عالٍ").tag(720)
+                            }.disabled(broadcast.connecting)
+                            Text("تُطبَّق الإعدادات عند الاتصال. إن تأخر ظهور الصورة جرّب حشو «عالٍ»، وإن تقطّعت فخفّض الدقة أو الفريمات.").font(.footnote)
+                        }
                         ForEach(devices, id: \.control) { device in
                             Button {
                                 dlnaAddress = device.location.absoluteString
-                                broadcast.connectDLNA(dlnaAddress, live: liveDLNA)
+                                broadcast.connectDLNA(dlnaAddress, live: liveDLNA, settings: videoSettings)
                             } label: {
                                 VStack(alignment: .leading) {
                                     Text(device.name)
@@ -220,7 +267,7 @@ struct BroadcastOptions: View {
                             .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                             .environment(\.layoutDirection, .leftToRight)
                         if broadcast.connecting { Button("إلغاء الاتصال") { broadcast.disconnectDLNA() } }
-                        else { Button("الاتصال بالتلفزيون") { broadcast.connectDLNA(dlnaAddress, live: liveDLNA) }.disabled(dlnaAddress.isEmpty) }
+                        else { Button("الاتصال بالتلفزيون") { broadcast.connectDLNA(dlnaAddress, live: liveDLNA, settings: videoSettings) }.disabled(dlnaAddress.isEmpty) }
                     }
                 }
                 .task(id: searchID) {

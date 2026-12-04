@@ -112,7 +112,15 @@ struct DLNARenderer {
         let uri = Self.escape(image.absoluteString)
         let metadata = "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\"><item id=\"1\" parentID=\"0\" restricted=\"1\"><dc:title>Slides</dc:title><upnp:class>\(mediaClass)</upnp:class><res protocolInfo=\"http-get:*:\(mime):*\">\(uri)</res></item></DIDL-Lite>"
         try await command("SetAVTransportURI", "<CurrentURI>\(uri)</CurrentURI><CurrentURIMetaData>\(Self.escape(metadata))</CurrentURIMetaData>")
-        try await command("Play", "<Speed>1</Speed>")
+        var attempt = 0
+        while true {
+            do { try await command("Play", "<Speed>1</Speed>"); break }
+            catch {
+                attempt += 1
+                if attempt >= 4 { throw error }
+                try await Task.sleep(nanoseconds: 300_000_000)
+            }
+        }
     }
 
     func stop() async throws { try await command("Stop", "") }

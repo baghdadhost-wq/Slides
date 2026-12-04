@@ -17,8 +17,10 @@ final class AudienceHTTP {
     // produce only a few TS packets per frame. Pad DLNA only, never the HLS track.
     private static let nullPackets: Data = {
         let packet = [UInt8]([0x47, 0x1f, 0xff, 0x10]) + [UInt8](repeating: 0xff, count: 184)
-        return Data(Array(repeating: packet, count: 32).joined())
+        return Data(Array(repeating: packet, count: 1024).joined())
     }()
+    private var paddingPackets = 32
+    func setPadding(_ packets: Int) { queue.async { self.paddingPackets = min(1024, max(0, packets)) } }
     private var waiting: [ObjectIdentifier: (NWConnection, Int?)] = [:]
     private var unitID = 0
     private var segmentStart: Int64?
@@ -59,6 +61,12 @@ final class AudienceHTTP {
             self.waiting.removeAll(); self.connections.removeAll(); self.frame = Data(); self.units.removeAll(); self.segments.removeAll(); self.segment = Data()
         }
     }
+    func resetVideo() {
+        queue.async {
+            self.units.removeAll(); self.segments.removeAll(); self.segment = Data()
+            self.segmentStart = nil; self.sequence = 0; self.mux = AudienceTransport()
+        }
+    }
     func publish(_ image: Data) { queue.async { self.frame = image; self.revision += 1 } }
     func publishVideo(_ frame: Data, pts: Int64, key: Bool) {
         queue.async {
@@ -95,14 +103,15 @@ final class AudienceHTTP {
             return
         }
         var payload = unit.bytes
-        if payload.count < Self.nullPackets.count { payload.append(Self.nullPackets.prefix(Self.nullPackets.count - payload.count)) }
+        let target = paddingPackets * 188
+        if target > payload.count { payload.append(Self.nullPackets.prefix(target - payload.count)) }
         connection.send(content: payload, completion: .contentProcessed { [weak self] error in
             if error != nil { connection.cancel() } else { self?.sendVideo(connection, next: unit.id + 1) }
         })
     }
 
     private var playlist: Data {
-        let target = 2
+        let target = 1   // segments are cut every second; a larger value delays Cast by 3x the value
         var lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:\(target)", "#EXT-X-MEDIA-SEQUENCE:\(segments.first?.id ?? 0)", "#EXT-X-INDEPENDENT-SEGMENTS"]
         for part in segments {
             lines.append("#EXTINF:\(part.duration),"); lines.append("part-\(part.id).ts")

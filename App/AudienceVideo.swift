@@ -2,6 +2,22 @@ import Foundation
 import CoreGraphics
 import VideoToolbox
 
+// Manual live-stream tuning. Defaults match the previous fixed behaviour.
+struct VideoSettings: Equatable {
+    var height = 1080          // 360, 720 or 1080 (16:9)
+    var fps = 30
+    var megabits = 4
+    var paddingKBps = 180      // null-packet padding for TVs that prebuffer by byte count
+    var width: Int { height * 16 / 9 }
+    var bitrate: Int { megabits * 1_000_000 }
+    var paddingPackets: Int {
+        guard paddingKBps > 0 else { return 0 }
+        let perFrame = Double(paddingKBps) * 1000 / Double(max(fps, 1)) / 188
+        return min(1024, max(1, Int(perFrame.rounded(.up))))
+    }
+    static let `default` = VideoSettings()
+}
+
 // Capture only the rendered audience image. Reuse its pixel buffer between changes.
 final class AudienceVideo {
     let queue = DispatchQueue(label: "Slides.AudienceVideo")
@@ -11,7 +27,10 @@ final class AudienceVideo {
     private var firstTick: Double?
     private var changed = false
     private var lastKey: Int64 = -1
-    private let width = 1920, height = 1080
+    private let settings: VideoSettings
+    private var width: Int { settings.width }
+    private var height: Int { settings.height }
+    init(_ settings: VideoSettings = .default) { self.settings = settings }
     var output: ((Data, Int64, Bool) -> Void)?
     var failed: (() -> Void)?
 
@@ -49,13 +68,13 @@ final class AudienceVideo {
             let properties: [CFString: Any] = [kVTCompressionPropertyKey_RealTime: true,
                 kVTCompressionPropertyKey_AllowFrameReordering: false,
                 kVTCompressionPropertyKey_ProfileLevel: kVTProfileLevel_H264_Main_AutoLevel,
-                kVTCompressionPropertyKey_ExpectedFrameRate: 30,
-                kVTCompressionPropertyKey_AverageBitRate: 4_000_000,
-                kVTCompressionPropertyKey_MaxKeyFrameInterval: 60]
+                kVTCompressionPropertyKey_ExpectedFrameRate: self.settings.fps,
+                kVTCompressionPropertyKey_AverageBitRate: self.settings.bitrate,
+                kVTCompressionPropertyKey_MaxKeyFrameInterval: self.settings.fps * 2]
             guard VTSessionSetProperties(session, propertyDictionary: properties as CFDictionary) == noErr,
                   VTCompressionSessionPrepareToEncodeFrames(session) == noErr else { self.fail(); return }
             let timer = DispatchSource.makeTimerSource(queue: self.queue)
-            timer.schedule(deadline: .now(), repeating: .nanoseconds(33_333_333))
+            timer.schedule(deadline: .now(), repeating: .nanoseconds(1_000_000_000 / max(self.settings.fps, 1)))
             timer.setEventHandler { [weak self] in self?.tick() }
             self.timer = timer; timer.resume()
         }
@@ -69,7 +88,7 @@ final class AudienceVideo {
         let props = (changed || second != lastKey) ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
         changed = false
         lastKey = second
-        let result = VTCompressionSessionEncodeFrame(session, imageBuffer: pixel, presentationTimeStamp: CMTime(value: pts, timescale: 90000), duration: CMTime(value: 1, timescale: 30), frameProperties: props, sourceFrameRefcon: nil, infoFlagsOut: nil)
+        let result = VTCompressionSessionEncodeFrame(session, imageBuffer: pixel, presentationTimeStamp: CMTime(value: pts, timescale: 90000), duration: CMTime(value: 1, timescale: Int32(max(settings.fps, 1))), frameProperties: props, sourceFrameRefcon: nil, infoFlagsOut: nil)
         if result != noErr { fail() }
     }
     private func consume(_ sample: CMSampleBuffer) {
