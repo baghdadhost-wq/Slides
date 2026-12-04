@@ -1,5 +1,6 @@
 """Verify the actual sender's description parsing and SOAP exchange."""
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import socket
 import subprocess
 import sys
 import threading
@@ -44,7 +45,16 @@ class Receiver(BaseHTTPRequestHandler):
 
 with HTTPServer(("127.0.0.1", 0), Receiver) as server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    subprocess.run([sys.argv[1], f"http://127.0.0.1:{server.server_port}/desc/device.xml"], check=True, timeout=25)
+    location = f"http://127.0.0.1:{server.server_port}/desc/device.xml"
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as discovery:
+        discovery.bind(("127.0.0.1", 0))
+        def reply():
+            query, sender = discovery.recvfrom(2048)
+            assert b"M-SEARCH" in query and b"MediaRenderer:1" in query
+            for url in [location + "/invalid", location, location]:
+                discovery.sendto(f"HTTP/1.1 200 OK\r\nLOCATION: {url}\r\n\r\n".encode(), sender)
+        threading.Thread(target=reply, daemon=True).start()
+        subprocess.run([sys.argv[1], location, str(discovery.getsockname()[1])], check=True, timeout=25)
     server.shutdown()
 assert actions == ["SetAVTransportURI", "Play"] * 2 + ["Stop"]
 assert slides == [f"http://127.0.0.1/slide.jpg?v={revision}&test=1" for revision in [1, 2]]

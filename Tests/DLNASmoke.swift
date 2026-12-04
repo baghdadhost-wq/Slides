@@ -3,6 +3,8 @@ import Foundation
 @main
 enum DLNASmoke {
     static func main() async throws {
+        let discovered = try await DLNARenderer.discover(host: "127.0.0.1", port: UInt16(CommandLine.arguments[2])!)
+        precondition(discovered.count == 1 && discovered[0].location.absoluteString == CommandLine.arguments[1])
         let receiver = try await DLNARenderer.connect(CommandLine.arguments[1])
         precondition(receiver.name == "Test TV")
         for revision in 1...2 {

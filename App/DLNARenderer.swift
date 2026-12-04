@@ -9,6 +9,7 @@ private struct RendererError: LocalizedError {
 struct DLNARenderer {
     let name: String
     let control: URL
+    let location: URL
     let service: String
 
     static func connect(_ address: String) async throws -> Self {
@@ -17,7 +18,10 @@ struct DLNARenderer {
         if let url = URL(string: address), ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil {
             location = url
         } else {
-            location = try await Task.detached { try locate(address) }.value
+            guard let first = try await Task.detached(operation: { try locations(host: address, firstOnly: true) }).value.first else {
+                throw RendererError("لم يرد التلفزيون. أدخل رابط وصف UPnP أو تحقق من عنوانه.")
+            }
+            location = first
         }
         var request = URLRequest(url: location)
         request.timeoutInterval = 5
@@ -34,40 +38,72 @@ struct DLNARenderer {
               ["http","https"].contains(control.scheme ?? "") else {
             throw RendererError("لم يعرض الجهاز خدمة AVTransport. تأكد من دعمه لاستقبال الصور عبر DLNA.")
         }
-        return Self(name: description.name.isEmpty ? (location.host ?? "DLNA") : description.name, control: control, service: service)
+        return Self(name: description.name.isEmpty ? (location.host ?? "DLNA") : description.name, control: control, location: location, service: service)
     }
 
-    // A directed SSDP query works without Apple's restricted multicast entitlement.
-    private static func locate(_ host: String) throws -> URL {
+    static func discover(host: String = "239.255.255.250", port: UInt16 = 1900) async throws -> [Self] {
+        let probe = Task.detached { try locations(host: host, port: port, firstOnly: false) }
+        let urls = try await withTaskCancellationHandler(operation: { try await probe.value }, onCancel: { probe.cancel() })
+        try Task.checkCancellation()
+        return await withTaskGroup(of: Self?.self) { group in
+            for url in urls { group.addTask { try? await connect(url.absoluteString) } }
+            var devices: [URL: Self] = [:]
+            for await device in group {
+                if let device { devices[device.control] = device }
+            }
+            return devices.values.sorted { ($0.name, $0.control.absoluteString) < ($1.name, $1.control.absoluteString) }
+        }
+    }
+
+    private static func locations(host: String, port: UInt16 = 1900, firstOnly: Bool) throws -> [URL] {
         var peer = sockaddr_in()
         peer.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         peer.sin_family = sa_family_t(AF_INET)
-        peer.sin_port = UInt16(1900).bigEndian
+        peer.sin_port = port.bigEndian
         guard inet_pton(AF_INET, host, &peer.sin_addr) == 1 else {
             throw RendererError("أدخل عنوان IPv4 للتلفزيون أو رابط ملف وصف UPnP الكامل.")
         }
         let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
         guard fd >= 0 else { throw RendererError("تعذر فتح اتصال DLNA.") }
         defer { close(fd) }
-        let query = "M-SEARCH * HTTP/1.1\r\nHOST: \(host):1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n"
+        if host == "239.255.255.250" {
+            var wifi = if_nametoindex("en0")
+            if wifi != 0 { _ = setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &wifi, socklen_t(MemoryLayout<UInt32>.size)) }
+        }
+        let query = "M-SEARCH * HTTP/1.1\r\nHOST: \(host):\(port)\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n"
         let sent = withUnsafePointer(to: &peer) { ptr in
             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { destination in
                 query.utf8CString.withUnsafeBytes { Darwin.sendto(fd, $0.baseAddress, $0.count - 1, 0, destination, socklen_t(MemoryLayout<sockaddr_in>.size)) }
             }
         }
+        guard sent > 0 else {
+            throw RendererError("تعذر إرسال طلب البحث. تحقق من إذن الشبكة المحلية وصلاحية Multicast للنسخة المثبتة، أو اتصل يدويا.")
+        }
         var event = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-        if sent > 0, poll(&event, 1, 3500) > 0 {
+        var results = Set<URL>()
+        let deadline = ProcessInfo.processInfo.systemUptime + 3.5
+        while ProcessInfo.processInfo.systemUptime < deadline, results.count < 64 {
+            try Task.checkCancellation()
+            let ready = poll(&event, 1, 150)
+            if ready < 0 { if errno == EINTR { continue }; throw RendererError("تعذر استقبال نتائج البحث.") }
+            if ready == 0 { continue }
+            guard event.revents & Int16(POLLIN) != 0 else { break }
             var bytes = [UInt8](repeating: 0, count: 8192)
             let count = bytes.withUnsafeMutableBytes { recv(fd, $0.baseAddress, $0.count, 0) }
-            if count > 0 {
-                for line in String(decoding: bytes.prefix(count), as: UTF8.self).components(separatedBy: "\r\n") {
-                    let pair = line.split(separator: ":", maxSplits: 1)
-                    if pair.count == 2, pair[0].lowercased() == "location",
-                       let url = URL(string: pair[1].trimmingCharacters(in: .whitespaces)), ["http","https"].contains(url.scheme ?? "") { return url }
-                }
+            guard count > 0 else { continue }
+            let lines = String(decoding: bytes.prefix(count), as: UTF8.self).components(separatedBy: "\r\n")
+            guard lines.first?.split(separator: " ").dropFirst().first == "200" else { continue }
+            for line in lines.dropFirst() {
+                let pair = line.split(separator: ":", maxSplits: 1)
+                guard pair.count == 2, pair[0].lowercased() == "location",
+                      let url = URL(string: pair[1].trimmingCharacters(in: .whitespaces)),
+                      ["http","https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else { continue }
+                if firstOnly { return [url] }
+                results.insert(url)
+                break
             }
         }
-        throw RendererError("لم يرد التلفزيون على البحث بعنوانه. فعّل DLNA فيه أو أدخل رابط وصف UPnP الكامل.")
+        return Array(results)
     }
 
     func display(_ image: URL) async throws {

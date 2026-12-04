@@ -198,6 +198,10 @@ private struct CastPicker: UIViewRepresentable {
 
 struct BroadcastOptions: View {
     @ObservedObject var broadcast: AudienceBroadcast
+    @State private var searchID = UUID()
+    @State private var devices: [DLNARenderer] = []
+    @State private var searchStatus = ""
+    @State private var searching = false
     @AppStorage("dlnaDeviceAddress") private var dlnaAddress = ""
     @Environment(\.dismiss) var dismiss
     var body: some View {
@@ -211,6 +215,20 @@ struct BroadcastOptions: View {
                         Text(device.name)
                         Button("قطع اتصال DLNA") { broadcast.disconnectDLNA() }
                     } else {
+                        ForEach(devices, id: \.control) { device in
+                            Button {
+                                dlnaAddress = device.location.absoluteString
+                                broadcast.connectDLNA(dlnaAddress)
+                            } label: {
+                                VStack(alignment: .leading) {
+                                    Text(device.name)
+                                    Text(device.control.host ?? "").font(.caption)
+                                }
+                            }.disabled(broadcast.connecting)
+                        }
+                        if searching { ProgressView("جار البحث عن الشاشات…") }
+                        else if !searchStatus.isEmpty { Text(searchStatus).font(.footnote) }
+                        Button("إعادة البحث") { searchID = UUID() }
                         Text("أدخل عنوان IP من إعدادات شبكة التلفزيون، أو رابط وصف UPnP إذا كان متوفرا.")
                         TextField("192.168.1.20", text: $dlnaAddress)
                             .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -218,6 +236,20 @@ struct BroadcastOptions: View {
                         if broadcast.connecting { Button("إلغاء الاتصال") { broadcast.disconnectDLNA() } }
                         else { Button("الاتصال بالتلفزيون") { broadcast.connectDLNA(dlnaAddress) }.disabled(dlnaAddress.isEmpty) }
                     }
+                }
+                .task(id: searchID) {
+                    guard broadcast.renderer == nil else { return }
+                    devices = []; searching = true; searchStatus = ""
+                    do {
+                        let found = try await DLNARenderer.discover()
+                        try Task.checkCancellation()
+                        devices = found
+                        if found.isEmpty { searchStatus = "لم تظهر شاشات. تأكد من اتصال الجهازين بنفس شبكة Wi-Fi وتفعيل DLNA، أو اتصل يدويا." }
+                    } catch {
+                        if Task.isCancelled { return }
+                        searchStatus = error.localizedDescription
+                    }
+                    searching = false
                 }
                 Section("متصفح التلفزيون أو الحاسوب") {
                     if let url = broadcast.url {
