@@ -15,6 +15,8 @@ enum ScanFilter: String, CaseIterable {
 
 enum PaperStep: String, CaseIterable {
     case flatten = "فرد انحناء الورقة · AADD / UVDoc"
+    case fsenet = "إزالة الظلال · FSENet"
+    case docres = "تقليل ضبابية النص · DocRes"
     case noise = "تقليل التشويش · Core Image"
     case shadow = "توحيد إضاءة الورقة وإزالة الظلال"
     case document = "تحسين الوثيقة · Apple Document Enhancer"
@@ -30,6 +32,7 @@ struct ScanPage: Identifiable, Equatable {
     var turns = 0
     var filter: ScanFilter = .original
     var steps: Set<PaperStep> = []
+    var restoredURL: URL?
     var grid: [Float] = []
     var exposure = 0.0
     var contrast = 1.0
@@ -83,16 +86,17 @@ actor ScanEngine {
     }
 
     func render(_ page: ScanPage, editing: Bool = false, limit: Int = 1440) throws -> UIImage {
-        let source = try decode(page.url, limit: limit)
+        let cached = editing || page.steps.isDisjoint(with: [.fsenet, .docres]) ? nil : page.restoredURL
+        let source = try decode(cached ?? page.url, limit: limit)
         if editing { return UIImage(cgImage: source) }
         var image = CIImage(cgImage: source)
-        if page.corners != ScanPage.full {
+        if cached == nil, page.corners != ScanPage.full {
             guard ScanPage.valid(page.corners) else { throw SlideError("راجع زوايا الورقة.") }
             let p = page.corners.map { CIVector(x: $0.x * image.extent.width, y: (1-$0.y) * image.extent.height) }
             image = image.applyingFilter("CIPerspectiveCorrection", parameters: [
                 "inputTopLeft": p[0], "inputTopRight": p[1], "inputBottomRight": p[2], "inputBottomLeft": p[3]])
         }
-        if page.steps.contains(.flatten) {
+        if cached == nil, page.steps.contains(.flatten) {
             let landscape = image.extent.width > image.extent.height
             if landscape { image = image.oriented(.right) }
             let rect = image.extent.integral
@@ -141,6 +145,21 @@ actor ScanEngine {
             result.grid = try PaperModel.predict(input, using: compute)
         }
         var updated = page
+        updated.restoredURL = nil
+        if !steps.isDisjoint(with: [.fsenet, .docres]) {
+            if steps.contains(.flatten) { result.steps = [.flatten] }
+            guard var pixels = try render(result, limit: 4096).cgImage else { throw SlideError("تعذر تجهيز الصفحة.") }
+            if steps.contains(.fsenet) {
+                pixels = try autoreleasepool { try restore(pixels, name: "FSENet", compute: compute) }
+            }
+            if steps.contains(.docres) {
+                pixels = try autoreleasepool { try restore(pixels, name: "DocRes", compute: compute) }
+            }
+            let url = page.url.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".png")
+            guard let data = UIImage(cgImage: pixels).pngData() else { throw SlideError("تعذر حفظ المعالجة.") }
+            try data.write(to: url, options: .atomic)
+            updated.restoredURL = url
+        }
         updated.steps = steps
         updated.grid = result.grid
         updated.filter = .original
@@ -155,6 +174,7 @@ actor ScanEngine {
             var result = page
             result.filter = .original
             result.grid = []
+            result.restoredURL = nil
             result.steps = []
             result.exposure = 0
             result.contrast = 1
@@ -344,5 +364,65 @@ enum PaperModel {
         }
         guard let result = target.makeImage() else { throw SlideError("تعذر فرد الورقة.") }
         return result
+    }
+}
+
+// Perform inference once per manual edit. The source file remains available for undo and recropping.
+private extension ScanEngine {
+    func restore(_ source: CGImage, name: String, compute: ScanCompute) throws -> CGImage {
+        let directory = ProcessInfo.processInfo.environment["SCAN_MODEL_DIR"].map { URL(fileURLWithPath: $0) }
+            ?? Bundle.main.bundleURL
+        let config = MLModelConfiguration()
+        config.computeUnits = compute.units
+        let model = try MLModel(contentsOf: directory.appendingPathComponent(name + ".mlmodelc"), configuration: config)
+        let failure = SlideError("تعذرت معالجة الصفحة بواسطة " + name)
+        let original = CIImage(cgImage: source)
+        let bounds = original.extent
+        let square = CGRect(x: 0, y: 0, width: 256, height: 256)
+        func predict(_ pixels: CGImage) throws -> CIImage {
+            let value = try MLFeatureValue(cgImage: pixels, pixelsWide: 256, pixelsHigh: 256,
+                                           pixelFormatType: kCVPixelFormatType_32BGRA, options: [.cropAndScale: 2])
+            let input = try MLDictionaryFeatureProvider(dictionary: ["image": value])
+            let output = try model.prediction(from: input)
+            guard let buffer = output.featureValue(for: "restored")?.imageBufferValue else { throw failure }
+            return CIImage(cvPixelBuffer: buffer)
+        }
+        if name == "FSENet" {
+            // Only transfer smooth lighting changes. Keep full-resolution ink and seal detail.
+            let small = original.applyingFilter("CILanczosScaleTransform", parameters: [
+                kCIInputScaleKey: 256 / bounds.height, kCIInputAspectRatioKey: bounds.height / bounds.width])
+            guard let pixels = context.createCGImage(small, from: square) else { throw failure }
+            func illumination(_ image: CIImage) -> CIImage {
+                image.clampedToExtent().applyingGaussianBlur(sigma: 4).cropped(to: square)
+                    .applyingFilter("CIColorMatrix", parameters: ["inputBiasVector": CIVector(x: 0.04, y: 0.04, z: 0.04, w: 0)])
+            }
+            let target = illumination(try predict(pixels)).applyingFilter("CIExposureAdjust", parameters: ["inputEV": -2])
+            let gain = illumination(CIImage(cgImage: pixels)).applyingFilter("CIDivideBlendMode",
+                parameters: [kCIInputBackgroundImageKey: target]).clampedToExtent()
+                .transformed(by: CGAffineTransform(scaleX: bounds.width / 256, y: bounds.height / 256))
+            let corrected = gain.applyingFilter("CIMultiplyBlendMode", parameters: [kCIInputBackgroundImageKey: original])
+                .applyingFilter("CIExposureAdjust", parameters: ["inputEV": 2])
+            guard let output = context.createCGImage(corrected, from: bounds) else { throw failure }
+            return output
+        }
+        // Deblur native pixels in overlapping patches, discarding the 16px halo on every edge.
+        guard let canvas = CGContext(data: nil, width: source.width, height: source.height, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { throw failure }
+        let padded = original.clampedToExtent()
+        for y in stride(from: 0, to: source.height, by: 224) {
+            for x in stride(from: 0, to: source.width, by: 224) {
+                try Task.checkCancellation()
+                try autoreleasepool {
+                    let rect = CGRect(x: x - 16, y: y - 16, width: 256, height: 256)
+                    guard let patch = context.createCGImage(padded, from: rect),
+                          let center = context.createCGImage(try predict(patch), from: square.insetBy(dx: 16, dy: 16))
+                        else { throw failure }
+                    canvas.draw(center, in: rect.insetBy(dx: 16, dy: 16))
+                }
+            }
+        }
+        guard let output = canvas.makeImage() else { throw failure }
+        return output
     }
 }

@@ -35,10 +35,15 @@ enum ScanSmoke {
         }
         let flat = try PaperModel.flatten(image.cgImage!, grid: grid)
         precondition(flat.width == 600 && flat.height == 800)
+        let baseline = try await engine.render(page)
         for step in PaperStep.allCases where step != .flatten {
             let single = try await engine.manual(page, steps: [step], compute: .cpu)
             precondition(single.steps == [step] && single.filter == .original)
-            _ = try await engine.render(single)
+            let preview = try await engine.render(single)
+            if step == .fsenet || step == .docres {
+                precondition(single.restoredURL != nil && preview.size == baseline.size)
+                print("Passed", step.rawValue, preview.size)
+            }
         }
         if ProcessInfo.processInfo.environment["VERIFY_AADD"] == "1" {
             try await PaperModel.prepare()

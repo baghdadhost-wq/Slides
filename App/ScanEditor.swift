@@ -34,7 +34,8 @@ struct ScanEditor: View {
                     pageControls
                         .onChange(of: pages[index].corners) { _, _ in
                             if editing {
-                                pages[index].steps.remove(.flatten)
+                                pages[index].steps.subtract([.flatten, .fsenet, .docres])
+                                pages[index].restoredURL = nil
                                 pages[index].grid = []
                             }
                         }
@@ -185,18 +186,22 @@ struct ScanEditor: View {
             Form {
                 Section("محركات المعالجة") {
                     Button("تحديد الكل") { steps = Set(PaperStep.allCases) }
+                    Button("إلغاء تحديد الكل") { steps.removeAll() }
                     ForEach(PaperStep.allCases, id: \.self) { step in
                         Toggle(step.rawValue, isOn: Binding(get: { steps.contains(step) }, set: { enabled in
                             if enabled { steps.insert(step) } else { steps.remove(step) }
                         }))
                     }
                 }
-                if steps.contains(.flatten) {
-                    Section("وحدات تشغيل نموذج الفرد") {
+                if !steps.isDisjoint(with: [.flatten, .fsenet, .docres]) {
+                    Section("وحدات تشغيل النماذج") {
                         Picker("Core ML", selection: $compute) {
                             ForEach(ScanCompute.allCases, id: \.self) { option in Text(option.rawValue).tag(option) }
                         }
-                        Text("يحمل نموذج الفرد من Hugging Face مرة واحدة (٨ ميغابايت). تبقى الصور على جهازك. راجع أطراف الصفحة بعد الفرد.").font(.footnote)
+                        if steps.contains(.flatten) { Text("يحمل نموذج الفرد من Hugging Face مرة واحدة (٨ ميغابايت). تبقى الصور على جهازك. راجع أطراف الصفحة بعد الفرد.").font(.footnote) }
+                        if steps.contains(.fsenet) || steps.contains(.docres) {
+                            Text("FSENet و DocRes مدمجان ويعملان محليا. قد يستغرق تقليل الضبابية وقتا أطول للصفحات الكبيرة.").font(.footnote)
+                        }
                     }
                 }
                 if pages.count > 1 {
@@ -248,7 +253,8 @@ struct ScanEditor: View {
             guard let prior = beforeSmart[pages[i].id] else { continue }
             pages[i].steps = prior.steps
             pages[i].grid = prior.grid
-            if prior.steps.contains(.flatten) { pages[i].corners = prior.corners }
+            pages[i].restoredURL = prior.restoredURL
+            if prior.restoredURL != nil || prior.steps.contains(.flatten) { pages[i].corners = prior.corners }
             pages[i].filter = prior.filter
             pages[i].exposure = prior.exposure
             pages[i].contrast = prior.contrast
