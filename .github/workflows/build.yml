@@ -7,6 +7,17 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        id: models
+        with:
+          path: models
+          key: scan-v1-${{ hashFiles('Tools/convert.py', 'Tools/models.sh') }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Convert FSENet and DocRes for offline use
+        if: steps.models.outputs.cache-hit != 'true'
+        run: bash Tools/models.sh
       - name: Verify DLNA control against a local renderer
         run: |
           swiftc App/DLNARenderer.swift Tests/DLNASmoke.swift -o "$RUNNER_TEMP/dlna-smoke"
@@ -23,8 +34,16 @@ jobs:
           "$RUNNER_TEMP/video-test/bin/python" Tests/live_video.py "$RUNNER_TEMP/live-video"
       - name: Build for iPhone and iPad
         run: xcodebuild -project Slides.xcodeproj -scheme Slides -destination "generic/platform=iOS" -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/build"
+      - name: Bundle document models
+        run: |
+          app="$RUNNER_TEMP/build/Slides.app"
+          for name in FSENet DocRes; do
+            xcrun coremlcompiler compile "models/$name.mlpackage" "$app"
+            test -d "$app/$name.mlmodelc"
+          done
+          cp models/*-LICENSE.txt "$app/"
       - name: Verify scan filters and nested folder export
-        run: VERIFY_AADD=1 bash Tests/scan-smoke.sh
+        run: SCAN_MODEL_DIR="$RUNNER_TEMP/build/Slides.app" VERIFY_AADD=1 bash Tests/scan-smoke.sh
       - name: Package unsigned app
         run: |
           mkdir Payload
