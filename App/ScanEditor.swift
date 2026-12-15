@@ -6,6 +6,7 @@ import AVFoundation
 struct ScanEditor: View {
     let folder: URL
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.verticalSizeClass) private var verticalSize
     @State private var staging = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     @State private var pages: [ScanPage] = []
     @State private var index = 0
@@ -26,16 +27,25 @@ struct ScanEditor: View {
             VStack(spacing: 8) {
                 if pages.indices.contains(index) {
                     pageControls
-                    ScanPreview(page: currentPage, cropping: editing) { issue = $0 }
-                        .id(pages[index].id)
-                    if editing { cropControls } else { adjustments }
+                    if verticalSize == .compact {
+                        HStack {
+                            preview
+                            ScrollView {
+                                if editing { cropControls } else { adjustments }
+                                if !editing { sources }
+                            }.frame(maxWidth: 320)
+                        }
+                    } else {
+                        preview
+                        if editing { cropControls } else { adjustments }
+                    }
                 } else {
                     Spacer()
                     ContentUnavailableView("إضافة صفحات", systemImage: "doc.viewfinder",
                         description: Text("امسح الأوراق بالكاميرا أو اختر صورا بالترتيب الذي تريده للوثيقة."))
                     Spacer()
                 }
-                if !editing { sources }
+                if !editing && (verticalSize != .compact || pages.isEmpty) { sources }
             }
             .padding(.horizontal, 12)
             .navigationTitle("وثيقة جديدة").navigationBarTitleDisplayMode(.inline)
@@ -97,6 +107,11 @@ struct ScanEditor: View {
                 }
             }
         }.environment(\.layoutDirection, .rightToLeft)
+    }
+
+    private var preview: some View {
+        ScanPreview(page: currentPage, cropping: editing) { issue = $0 }
+            .id(pages[index].id)
     }
 
     private var currentPage: Binding<ScanPage> {
@@ -290,6 +305,7 @@ private struct ScanPreview: View {
         .background(Color.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 16))
         .task(id: Request(page: cropping ? nil : page, crop: cropping)) {
             do {
+                if cropping { image = nil }
                 if !cropping { try await Task.sleep(for: .milliseconds(100)) }
                 let result = try await ScanEngine.shared.render(page, editing: cropping)
                 try Task.checkCancellation()

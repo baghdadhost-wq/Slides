@@ -1,0 +1,56 @@
+import UIKit
+import PDFKit
+import ZIPFoundation
+
+struct SlideError: Error {
+    let message: String
+    init(_ message: String) { self.message = message }
+}
+
+@main
+enum ScanSmoke {
+    static func main() async throws {
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: temp) }
+        let root = temp.appendingPathComponent("وثائق")
+        let sub = root.appendingPathComponent("مجلد داخلي")
+        try fm.createDirectory(at: sub.appendingPathComponent("فارغ"), withIntermediateDirectories: true)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 600, height: 800), format: format).image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 600, height: 800))
+            UIColor.black.setFill()
+            for y in stride(from: 120, to: 650, by: 48) { ctx.fill(CGRect(x: 80, y: y, width: 440, height: 6)) }
+        }
+        let engine = ScanEngine.shared
+        var page = try await engine.add(image.pngData()!, in: temp)
+        page.corners = [CGPoint(x:0.1,y:0.1), CGPoint(x:0.9,y:0.1), CGPoint(x:0.9,y:0.9), CGPoint(x:0.1,y:0.9)]
+        for filter in ScanFilter.allCases {
+            page.filter = filter
+            let result = try await engine.render(page)
+            precondition(result.size.width < 600 && result.size.height > result.size.width)
+        }
+        let pdf = try ScanStorage.destination(in: sub, name: "مستند", suffix: "pdf")
+        let jpg = try ScanStorage.destination(in: sub, name: "صورة", suffix: "jpg")
+        var rotated = page
+        rotated.turns = 1
+        try await engine.save([page, rotated], destination: pdf)
+        try await engine.save([rotated], destination: jpg)
+        precondition(PDFDocument(url: pdf)?.pageCount == 2)
+        let saved = UIImage(contentsOfFile: jpg.path)!
+        precondition(saved.size.width > saved.size.height)
+        let duplicate = try? ScanStorage.destination(in: sub, name: "مستند", suffix: "pdf")
+        precondition(duplicate == nil)
+        let zip = try ScanStorage.archive(root)
+        defer { try? fm.removeItem(at: zip.deletingLastPathComponent()) }
+        let folder = temp.appendingPathComponent("expanded")
+        try fm.unzipItem(at: zip, to: folder)
+        for name in ["فارغ","صورة.jpg","مستند.pdf"] {
+            let path = folder.appendingPathComponent("وثائق/مجلد داخلي/" + name)
+            precondition(fm.fileExists(atPath: path.path))
+        }
+        print("Scan filters, perspective crop, rotation, PDF, JPEG and nested ZIP passed")
+    }
+}
