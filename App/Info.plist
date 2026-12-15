@@ -20,6 +20,8 @@
     <string>$(SLIDES_DISPLAY_NAME)</string>
     <key>SlidesMode</key>
     <string>$(SLIDES_MODE)</string>
+    <key>NSCameraUsageDescription</key>
+    <string>لمسح أوراقك بالكاميرا وحفظها في My Folders.</string>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>لربط جهاز العرض بجهاز التحكم أو نظارة Even Realities G2 مباشرة عبر البلوتوث.</string>
     <key>NSLocalNetworkUsageDescription</key>

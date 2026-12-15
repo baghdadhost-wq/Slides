@@ -30,7 +30,7 @@ final class Session: ObservableObject {
 }
 
 @MainActor
-final class PresenterHost: UIHostingController<Console> {
+final class PresenterHost: UIHostingController<SlidesHome> {
     private var retainedRegistration: AnyObject?
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -73,7 +73,7 @@ final class PresenterScene: UIResponder, UIWindowSceneDelegate {
         if companion {
             window.rootViewController = UIHostingController(rootView: DeviceLinkView(link: link, companion: true))
         } else {
-            window.rootViewController = PresenterHost(rootView: Console(session: .shared, commands: window.commands, link: link))
+            window.rootViewController = PresenterHost(rootView: SlidesHome(commands: window.commands, link: link))
             link.perform = { [weak window] action in
                 guard let window, window.allowsRemote, window.rootViewController?.presentedViewController == nil else { return false }
                 window.commands.send(action)

@@ -11,6 +11,7 @@ struct Console: View {
     @ObservedObject var session: Session
     let commands: PassthroughSubject<RemoteAction, Never>
     @ObservedObject var link: DeviceLink
+    let home: () -> Void
     @State private var showingBroadcast = false
     @State private var showingGlasses = false
     @StateObject private var glasses = GlassesBridge()
@@ -51,7 +52,7 @@ struct Console: View {
         GeometryReader { proxy in
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("Slides").font(.title2.bold())
+                    Button(action: home) { Image(systemName: "house").frame(minWidth: 36, minHeight: 36) }.accessibilityLabel("الرئيسية")
                     Button { updateVoice(); showingVoice = true } label: {
                         Image(systemName: "waveform.circle").frame(minWidth: 36, minHeight: 36)
                     }.accessibilityLabel("إعداد صوت القراءة")
