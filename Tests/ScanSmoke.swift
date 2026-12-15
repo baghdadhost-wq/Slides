@@ -40,6 +40,13 @@ enum ScanSmoke {
             precondition(single.steps == [step] && single.filter == .original)
             _ = try await engine.render(single)
         }
+        if ProcessInfo.processInfo.environment["VERIFY_AADD"] == "1" {
+            try await PaperModel.prepare()
+            let combined = try await engine.manual(page, steps: Set(PaperStep.allCases), compute: .cpu)
+            precondition(combined.grid.count == 2790)
+            _ = try await engine.render(combined)
+            print("AADD Core ML and all processing stages passed")
+        }
         let adjusted = try await engine.smartAdjust(page)
         let repeated = try await engine.smartAdjust(adjusted)
         precondition(adjusted == repeated && adjusted.corners == page.corners)

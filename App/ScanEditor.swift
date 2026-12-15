@@ -32,6 +32,12 @@ struct ScanEditor: View {
             VStack(spacing: 8) {
                 if pages.indices.contains(index) {
                     pageControls
+                        .onChange(of: pages[index].corners) { _, _ in
+                            if editing {
+                                pages[index].steps.remove(.flatten)
+                                pages[index].grid = []
+                            }
+                        }
                     if verticalSize == .compact {
                         HStack {
                             preview
@@ -242,7 +248,7 @@ struct ScanEditor: View {
             guard let prior = beforeSmart[pages[i].id] else { continue }
             pages[i].steps = prior.steps
             pages[i].grid = prior.grid
-            pages[i].corners = prior.corners
+            if prior.steps.contains(.flatten) { pages[i].corners = prior.corners }
             pages[i].filter = prior.filter
             pages[i].exposure = prior.exposure
             pages[i].contrast = prior.contrast
@@ -278,7 +284,7 @@ struct ScanEditor: View {
                 }
             }
             HStack {
-                Button { pages[index].steps.remove(.flatten); pages[index].grid = []; editing = true } label: { Label("الحواف", systemImage: "crop") }
+                Button { editing = true } label: { Label("الحواف", systemImage: "crop") }
                 Button { pages[index].turns = (pages[index].turns+1)%4 } label: { Label("تدوير", systemImage: "rotate.right") }
                 Menu("ضبط") {
                     if pages[index].steps.isEmpty {

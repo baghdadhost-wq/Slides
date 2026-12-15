@@ -24,7 +24,7 @@ jobs:
       - name: Build for iPhone and iPad
         run: xcodebuild -project Slides.xcodeproj -scheme Slides -destination "generic/platform=iOS" -configuration Release -sdk iphoneos CODE_SIGNING_ALLOWED=NO CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/build"
       - name: Verify scan filters and nested folder export
-        run: bash Tests/scan-smoke.sh
+        run: VERIFY_AADD=1 bash Tests/scan-smoke.sh
       - name: Package unsigned app
         run: |
           mkdir Payload
