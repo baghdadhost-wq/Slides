@@ -27,6 +27,19 @@ enum ScanSmoke {
         let engine = ScanEngine.shared
         var page = try await engine.add(image.pngData()!, in: temp)
         page.corners = [CGPoint(x:0.1,y:0.1), CGPoint(x:0.9,y:0.1), CGPoint(x:0.9,y:0.9), CGPoint(x:0.1,y:0.9)]
+        var grid: [Float] = []
+        for channel in 0...1 {
+            for y in 0...44 {
+                for x in 0...30 { grid.append(channel == 0 ? Float(x)/15-1 : Float(y)/22-1) }
+            }
+        }
+        let flat = try PaperModel.flatten(image.cgImage!, grid: grid)
+        precondition(flat.width == 600 && flat.height == 800)
+        for step in PaperStep.allCases where step != .flatten {
+            let single = try await engine.manual(page, steps: [step], compute: .cpu)
+            precondition(single.steps == [step] && single.filter == .original)
+            _ = try await engine.render(single)
+        }
         let adjusted = try await engine.smartAdjust(page)
         let repeated = try await engine.smartAdjust(adjusted)
         precondition(adjusted == repeated && adjusted.corners == page.corners)

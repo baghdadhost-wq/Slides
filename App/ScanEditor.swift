@@ -13,6 +13,10 @@ struct ScanEditor: View {
     @State private var photos: [PhotosPickerItem] = []
     @State private var camera = false
     @State private var files = false
+    @State private var processors = false
+    @State private var allPages = true
+    @State private var steps: Set<PaperStep> = []
+    @AppStorage("scanCompute") private var compute: ScanCompute = .automatic
     @State private var beforeSmart: [UUID: ScanPage] = [:]
     @State private var editing = false
     @State private var progress = ""
@@ -73,6 +77,7 @@ struct ScanEditor: View {
             .alert("تعذر إكمال العملية", isPresented: Binding(get: { issue != nil }, set: { if !$0 { issue = nil } })) {
                 Button("حسنا") {}
             } message: { Text(issue ?? "") }
+            .sheet(isPresented: $processors) { processorSheet }
             .sheet(isPresented: $saving) { saveOptions }
             .fullScreenCover(isPresented: $camera) {
                 PaperCamera { result in
@@ -169,16 +174,60 @@ struct ScanEditor: View {
         }.padding(.bottom)
     }
 
-    private func enhanceAll() {
+    private var processorSheet: some View {
+        NavigationStack {
+            Form {
+                Section("محركات المعالجة") {
+                    Button("تحديد الكل") { steps = Set(PaperStep.allCases) }
+                    ForEach(PaperStep.allCases, id: \.self) { step in
+                        Toggle(step.rawValue, isOn: Binding(get: { steps.contains(step) }, set: { enabled in
+                            if enabled { steps.insert(step) } else { steps.remove(step) }
+                        }))
+                    }
+                }
+                if steps.contains(.flatten) {
+                    Section("وحدات تشغيل نموذج الفرد") {
+                        Picker("Core ML", selection: $compute) {
+                            ForEach(ScanCompute.allCases, id: \.self) { option in Text(option.rawValue).tag(option) }
+                        }
+                        Text("يحمل نموذج الفرد من Hugging Face مرة واحدة (٨ ميغابايت). تبقى الصور على جهازك. راجع أطراف الصفحة بعد الفرد.").font(.footnote)
+                    }
+                }
+                if pages.count > 1 {
+                    Picker("النطاق", selection: $allPages) {
+                        Text("الصفحة الحالية").tag(false)
+                        Text("كل الصفحات").tag(true)
+                    }.pickerStyle(.segmented)
+                }
+                Button("تطبيق المعالجة المختارة") {
+                    processors = false
+                    enhanceAll(manual: steps)
+                }.disabled(steps.isEmpty)
+            }.navigationTitle("اختيار المحركات").navigationBarTitleDisplayMode(.inline)
+             .toolbar { Button("إلغاء") { processors = false } }
+        }
+    }
+
+    private func enhanceAll(manual: Set<PaperStep>? = nil) {
         let originals = pages
         progress = "تحليل الوثيقة…"
         Task {
             defer { progress = "" }
             do {
+                if manual?.contains(.flatten) == true {
+                    progress = "تجهيز نموذج فرد الورقة…"
+                    try await PaperModel.prepare()
+                }
                 var adjusted: [ScanPage] = []
                 for (i, page) in originals.enumerated() {
                     progress = "تحسين الصفحة \(i+1) من \(originals.count)"
-                    adjusted.append(try await ScanEngine.shared.smartAdjust(page))
+                    if let manual {
+                        if allPages || i == index {
+                            adjusted.append(try await ScanEngine.shared.manual(page, steps: manual, compute: compute))
+                        } else { adjusted.append(page) }
+                    } else {
+                        adjusted.append(try await ScanEngine.shared.smartAdjust(page))
+                    }
                 }
                 if adjusted != originals {
                     beforeSmart = Dictionary(uniqueKeysWithValues: originals.map { ($0.id, $0) })
@@ -191,6 +240,9 @@ struct ScanEditor: View {
     private func undoSmart() {
         for i in pages.indices {
             guard let prior = beforeSmart[pages[i].id] else { continue }
+            pages[i].steps = prior.steps
+            pages[i].grid = prior.grid
+            pages[i].corners = prior.corners
             pages[i].filter = prior.filter
             pages[i].exposure = prior.exposure
             pages[i].contrast = prior.contrast
@@ -201,10 +253,14 @@ struct ScanEditor: View {
     private var adjustments: some View {
         VStack(spacing: 6) {
             HStack {
-                Button(action: enhanceAll) {
+                Button { enhanceAll() } label: {
                     Label("تحسين ذكي للكل", systemImage: "wand.and.stars")
                         .frame(maxWidth: .infinity)
                 }.buttonStyle(.borderedProminent).tint(.teal)
+                Button("المحركات") {
+                    steps = pages[index].steps
+                    processors = true
+                }.buttonStyle(.bordered)
                 if !beforeSmart.isEmpty {
                     Button("تراجع", action: undoSmart).buttonStyle(.bordered)
                 }
@@ -213,27 +269,35 @@ struct ScanEditor: View {
                 HStack {
                     ForEach(ScanFilter.allCases, id: \.self) { mode in
                         Button(mode.rawValue) {
+                            pages[index].steps = []
+                            pages[index].grid = []
                             pages[index].filter = mode
                             if mode == .original { pages[index].contrast = 1; pages[index].exposure = 0 }
-                        }.buttonStyle(.borderedProminent).tint(pages[index].filter == mode ? .teal : .secondary)
+                        }.buttonStyle(.borderedProminent).tint(pages[index].steps.isEmpty && pages[index].filter == mode ? .teal : .secondary)
                     }
                 }
             }
             HStack {
-                Button { editing = true } label: { Label("الحواف", systemImage: "crop") }
+                Button { pages[index].steps.remove(.flatten); pages[index].grid = []; editing = true } label: { Label("الحواف", systemImage: "crop") }
                 Button { pages[index].turns = (pages[index].turns+1)%4 } label: { Label("تدوير", systemImage: "rotate.right") }
                 Menu("ضبط") {
+                    if pages[index].steps.isEmpty {
                     Button("تطبيق التحسين على الكل") {
                         let source = pages[index]
                         for i in pages.indices {
+                            pages[i].steps = []
+                            pages[i].grid = []
                             pages[i].filter = source.filter
                             pages[i].contrast = source.contrast
                             pages[i].exposure = source.exposure
                             pages[i].threshold = source.threshold
                         }
                     }
+                    }
                     Button("إعادة ضبط التحسين") {
-                        pages[index].filter = .document
+                        pages[index].grid = []
+                        pages[index].steps = []
+                        pages[index].filter = .original
                         pages[index].contrast = 1
                         pages[index].exposure = 0
                         pages[index].threshold = 0.6

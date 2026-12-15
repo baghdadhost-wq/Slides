@@ -13,6 +13,14 @@ enum ScanFilter: String, CaseIterable {
     case original = "أصلي"
 }
 
+enum PaperStep: String, CaseIterable {
+    case flatten = "فرد انحناء الورقة · AADD / UVDoc"
+    case noise = "تقليل التشويش · Core Image"
+    case shadow = "توحيد إضاءة الورقة وإزالة الظلال"
+    case document = "تحسين الوثيقة · Apple Document Enhancer"
+    case sharp = "زيادة حدة النص"
+}
+
 struct ScanPage: Identifiable, Equatable {
     let id = UUID()
     let url: URL
@@ -20,7 +28,9 @@ struct ScanPage: Identifiable, Equatable {
     let detected: [CGPoint]
     var corners: [CGPoint]
     var turns = 0
-    var filter: ScanFilter = .document
+    var filter: ScanFilter = .original
+    var steps: Set<PaperStep> = []
+    var grid: [Float] = []
     var exposure = 0.0
     var contrast = 1.0
     var threshold = 0.6
@@ -82,22 +92,35 @@ actor ScanEngine {
             image = image.applyingFilter("CIPerspectiveCorrection", parameters: [
                 "inputTopLeft": p[0], "inputTopRight": p[1], "inputBottomRight": p[2], "inputBottomLeft": p[3]])
         }
+        if page.steps.contains(.flatten) {
+            let landscape = image.extent.width > image.extent.height
+            if landscape { image = image.oriented(.right) }
+            let rect = image.extent.integral
+            guard rect.width * rect.height < 36_000_000, let pixels = context.createCGImage(image, from: rect) else {
+                throw SlideError("تعذر تجهيز الصورة للفرد.")
+            }
+            image = CIImage(cgImage: try PaperModel.flatten(pixels, grid: page.grid))
+            if landscape { image = image.oriented(.left) }
+        }
         for _ in 0..<page.turns { image = image.oriented(.right) }
         let bounds = image.extent.integral
         guard bounds.width > 1, bounds.height > 1, bounds.width * bounds.height < 36_000_000 else {
             throw SlideError("تعذر تصحيح المنظور. عدل الزوايا أو اختر الصورة كاملة.")
         }
         let mode = page.filter
-        if mode != .original {
+        if mode != .original || page.steps.contains(.noise) {
             image = image.applyingFilter("CINoiseReduction", parameters: ["inputNoiseLevel": 0.012, "inputSharpness": 0.35])
-            if mode == .light || mode == .ink {
+        }
+        if mode == .light || mode == .ink || page.steps.contains(.shadow) {
                 // Estimate local paper brightness to preserve faint lines in shaded regions.
                 let radius = max(bounds.width, bounds.height) / 55
                 let paper = image.clampedToExtent().applyingGaussianBlur(sigma: radius).cropped(to: bounds)
                 image = paper.applyingFilter("CIDivideBlendMode", parameters: [kCIInputBackgroundImageKey: image]).cropped(to: bounds)
-            } else {
+        }
+        if (mode != .original && mode != .light && mode != .ink) || page.steps.contains(.document) {
                 image = image.applyingFilter("CIDocumentEnhancer", parameters: ["inputAmount": mode == .stamps ? 0.35 : 0.75])
-            }
+        }
+        if mode != .original || page.steps.contains(.sharp) {
             image = image.applyingFilter("CIUnsharpMask", parameters: [kCIInputRadiusKey: max(1,bounds.width/1500), kCIInputIntensityKey: 0.45])
         }
         let saturation = mode == .ink || mode == .gray ? 0.0 : (mode == .stamps ? 1.4 : 1.0)
@@ -108,11 +131,31 @@ actor ScanEngine {
         return UIImage(cgImage: output)
     }
 
+    func manual(_ page: ScanPage, steps: Set<PaperStep>, compute: ScanCompute) throws -> ScanPage {
+        var result = ScanPage(url: page.url, detected: page.detected, corners: page.corners)
+        if steps.contains(.flatten) {
+            guard let image = try render(result, limit: 1024).cgImage else { throw SlideError("تعذر تجهيز الصفحة.") }
+            var portrait = CIImage(cgImage: image)
+            if image.width > image.height { portrait = portrait.oriented(.right) }
+            guard let input = context.createCGImage(portrait, from: portrait.extent) else { throw SlideError("تعذر تجهيز الصفحة.") }
+            result.grid = try PaperModel.predict(input, using: compute)
+        }
+        var updated = page
+        updated.steps = steps
+        updated.grid = result.grid
+        updated.filter = .original
+        updated.exposure = 0
+        updated.contrast = 1
+        return updated
+    }
+
     // Measure the cropped original so repeated taps never compound an earlier edit.
     func smartAdjust(_ page: ScanPage) throws -> ScanPage {
         try autoreleasepool {
             var result = page
             result.filter = .original
+            result.grid = []
+            result.steps = []
             result.exposure = 0
             result.contrast = 1
             guard let sample = try render(result, limit: 768).cgImage else { throw SlideError("تعذر تحليل الصفحة.") }
@@ -189,5 +232,117 @@ actor ScanEngine {
             guard PDFDocument(url: temporary)?.pageCount == pages.count else { throw SlideError("تعذر حفظ كل الصفحات.") }
         }
         try fm.moveItem(at: temporary, to: destination)
+    }
+}
+
+import CoreML
+import CryptoKit
+
+enum ScanCompute: String, CaseIterable {
+    case automatic = "تلقائي · كل الوحدات المتاحة"
+    case cpu = "CPU فقط"
+    case gpu = "CPU و GPU"
+    case neural = "CPU و Neural Engine"
+
+    var units: MLComputeUnits {
+        switch self {
+        case .automatic: return .all
+        case .cpu: return .cpuOnly
+        case .gpu: return .cpuAndGPU
+        case .neural: return .cpuAndNeuralEngine
+        }
+    }
+}
+
+enum PaperModel {
+    static let folder = URL.applicationSupportDirectory.appendingPathComponent("AADD-v1.mlmodelc")
+    static let files = [
+        "metadata.json": "a40f9e48b0ddc8593d8c28f9da90a65ab610eaf60d4befaa5ac90af4244d9171",
+        "model.mil": "da8b3ac2cdb27598e07abc4cd7f3142beb65e63ed885d787733db069119ecb06",
+        "analytics/coremldata.bin": "58ca7ff84de7bd417563bc5c347a515a8a1bd41711caffee2c4e4ec33bdac48b",
+        "coremldata.bin": "e44a8245d9b2919be22a3bb3e4d2bf51d779ab11a552575e06f1860ba4fa5ddc",
+        "weights/weight.bin": "be70e08463c9ed719a84b5eabf45b6b3c3054e59622f62c3646c04c5a97b445d"
+    ]
+
+    static func prepare() async throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: folder.path) { return }
+        let base = "https://huggingface.co/BitesBytesLab/AADD-UVDoc-CoreML/resolve/e65d6ade6001717b932475f26bf05f052994f0bd/uvdoc_grid.mlmodelc/"
+        let staging = folder.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".mlmodelc")
+        defer { try? fm.removeItem(at: staging) }
+        for (path, digest) in files {
+            let (data, _) = try await URLSession.shared.data(from: URL(string: base + path)!)
+            guard SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == digest else {
+                throw SlideError("تعذر التحقق من ملفات فرد الورقة. أعد المحاولة عند توفر الإنترنت.")
+            }
+            let file = staging.appendingPathComponent(path)
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: file)
+        }
+        do { try fm.moveItem(at: staging, to: folder) }
+        catch { if !fm.fileExists(atPath: folder.path) { throw error } }
+    }
+
+    static func predict(_ image: CGImage, using compute: ScanCompute) throws -> [Float] {
+        let config = MLModelConfiguration()
+        config.computeUnits = compute.units
+        let model = try MLModel(contentsOf: folder, configuration: config)
+        let value = try MLFeatureValue(cgImage: image, pixelsWide: 488, pixelsHigh: 712, pixelFormatType: kCVPixelFormatType_32BGRA, options: [.cropAndScale: 2])
+        let input = try MLDictionaryFeatureProvider(dictionary: ["image": value])
+        let output = try model.prediction(from: input)
+        guard let grid = output.featureValue(for: "grid_2d")?.multiArrayValue,
+              grid.shape.map(\.intValue) == [1,2,45,31] else { throw SlideError("تعذر قراءة شبكة تصحيح الورقة.") }
+        var values = [Float]()
+        for channel in 0..<2 {
+            for y in 0..<45 {
+                for x in 0..<31 {
+                    let number = grid[[0, NSNumber(value: channel), NSNumber(value: y), NSNumber(value: x)]].floatValue
+                    guard number.isFinite else { throw SlideError("تعذر تحديد انحناء الصفحة.") }
+                    values.append(number)
+                }
+            }
+        }
+        return values
+    }
+
+    // Remap the full-size original from the small normalized UVDoc sampling grid.
+    static func flatten(_ image: CGImage, grid: [Float]) throws -> CGImage {
+        let w = image.width, h = image.height
+        let space = CGColorSpaceCreateDeviceRGB()
+        let flags = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        guard grid.count == 2790, w > 1, h > 1,
+              let source = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 4*w, space: space, bitmapInfo: flags),
+              let target = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 4*w, space: space, bitmapInfo: flags),
+              let src = source.data?.assumingMemoryBound(to: UInt8.self),
+              let dst = target.data?.assumingMemoryBound(to: UInt8.self) else { throw SlideError("تعذر تجهيز الصفحة للفرد.") }
+        source.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        for y in 0..<h {
+            let v = Float(y)*44/Float(h-1)
+            let row = min(43,Int(v))
+            let fy = v-Float(row)
+            for x in 0..<w {
+                let u = Float(x)*30/Float(w-1)
+                let col = min(29,Int(u))
+                let fx = u-Float(col)
+                func position(_ offset: Int, _ length: Int) -> Float {
+                    let i = offset + row*31 + col
+                    let top = grid[i]*(1-fx) + grid[i+1]*fx
+                    let bottom = grid[i+31]*(1-fx) + grid[i+32]*fx
+                    return min(1,max(0,(top*(1-fy) + bottom*fy + 1)*0.5))*Float(length-1)
+                }
+                let px = position(0,w), py = position(1395,h)
+                let ix = min(w-2,Int(px)), iy = min(h-2,Int(py))
+                let dx = px-Float(ix), dy = py-Float(iy)
+                let index = 4*(iy*w+ix)
+                for c in 0..<4 {
+                    let a = index+c, b = a+4*w
+                    let top = Float(src[a])*(1-dx) + Float(src[a+4])*dx
+                    let bottom = Float(src[b])*(1-dx) + Float(src[b+4])*dx
+                    dst[4*(y*w+x)+c] = UInt8(clamping: Int((top*(1-dy)+bottom*dy).rounded()))
+                }
+            }
+        }
+        guard let result = target.makeImage() else { throw SlideError("تعذر فرد الورقة.") }
+        return result
     }
 }
