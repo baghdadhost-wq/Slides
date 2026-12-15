@@ -13,6 +13,7 @@ struct ScanEditor: View {
     @State private var photos: [PhotosPickerItem] = []
     @State private var camera = false
     @State private var files = false
+    @State private var beforeSmart: [UUID: ScanPage] = [:]
     @State private var editing = false
     @State private var progress = ""
     @State private var issue: String?
@@ -168,8 +169,46 @@ struct ScanEditor: View {
         }.padding(.bottom)
     }
 
+    private func enhanceAll() {
+        let originals = pages
+        progress = "تحليل الوثيقة…"
+        Task {
+            defer { progress = "" }
+            do {
+                var adjusted: [ScanPage] = []
+                for (i, page) in originals.enumerated() {
+                    progress = "تحسين الصفحة \(i+1) من \(originals.count)"
+                    adjusted.append(try await ScanEngine.shared.smartAdjust(page))
+                }
+                if adjusted != originals {
+                    beforeSmart = Dictionary(uniqueKeysWithValues: originals.map { ($0.id, $0) })
+                    pages = adjusted
+                }
+            } catch { issue = error.localizedDescription }
+        }
+    }
+
+    private func undoSmart() {
+        for i in pages.indices {
+            guard let prior = beforeSmart[pages[i].id] else { continue }
+            pages[i].filter = prior.filter
+            pages[i].exposure = prior.exposure
+            pages[i].contrast = prior.contrast
+        }
+        beforeSmart.removeAll()
+    }
+
     private var adjustments: some View {
         VStack(spacing: 6) {
+            HStack {
+                Button(action: enhanceAll) {
+                    Label("تحسين ذكي للكل", systemImage: "wand.and.stars")
+                        .frame(maxWidth: .infinity)
+                }.buttonStyle(.borderedProminent).tint(.teal)
+                if !beforeSmart.isEmpty {
+                    Button("تراجع", action: undoSmart).buttonStyle(.bordered)
+                }
+            }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack {
                     ForEach(ScanFilter.allCases, id: \.self) { mode in

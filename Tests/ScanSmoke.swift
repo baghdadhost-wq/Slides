@@ -27,6 +27,20 @@ enum ScanSmoke {
         let engine = ScanEngine.shared
         var page = try await engine.add(image.pngData()!, in: temp)
         page.corners = [CGPoint(x:0.1,y:0.1), CGPoint(x:0.9,y:0.1), CGPoint(x:0.9,y:0.9), CGPoint(x:0.1,y:0.9)]
+        let adjusted = try await engine.smartAdjust(page)
+        let repeated = try await engine.smartAdjust(adjusted)
+        precondition(adjusted == repeated && adjusted.corners == page.corners)
+        for color in [UIColor.blue, UIColor(white: 0.55, alpha: 1)] {
+            let test = UIGraphicsImageRenderer(size: image.size, format: format).image { ctx in
+                image.draw(at: .zero)
+                color.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: color == .blue ? 70 : 230, height: 800))
+            }
+            let input = try await engine.add(test.pngData()!, in: temp, scanned: true)
+            let output = try await engine.smartAdjust(input)
+            precondition(output.filter == (color == .blue ? .stamps : .light))
+            _ = try await engine.render(output)
+        }
         for filter in ScanFilter.allCases {
             page.filter = filter
             let result = try await engine.render(page)

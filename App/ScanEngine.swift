@@ -108,6 +108,57 @@ actor ScanEngine {
         return UIImage(cgImage: output)
     }
 
+    // Measure the cropped original so repeated taps never compound an earlier edit.
+    func smartAdjust(_ page: ScanPage) throws -> ScanPage {
+        try autoreleasepool {
+            var result = page
+            result.filter = .original
+            result.exposure = 0
+            result.contrast = 1
+            guard let sample = try render(result, limit: 768).cgImage else { throw SlideError("تعذر تحليل الصفحة.") }
+            let side = 256
+            var pixels = [UInt8](repeating: 0, count: side * side * 4)
+            try pixels.withUnsafeMutableBytes { bytes in
+                guard let bitmap = CGContext(data: bytes.baseAddress, width: side, height: side, bitsPerComponent: 8,
+                    bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+                else { throw SlideError("تعذر تحليل إضاءة الصفحة.") }
+                bitmap.draw(sample, in: CGRect(x: 0, y: 0, width: side, height: side))
+            }
+
+            // The upper quartile in each tile estimates paper brightness without most ink.
+            var tiles = Array(repeating: [Int](), count: 64)
+            var colored = 0
+            var dark = 0
+            for y in 0..<side {
+                for x in 0..<side {
+                    let offset = (y * side + x) * 4
+                    let r = Int(pixels[offset]), g = Int(pixels[offset+1]), b = Int(pixels[offset+2])
+                    let light = (54*r + 183*g + 19*b) / 256
+                    tiles[(y / 32) * 8 + x / 32].append(light)
+                    if light < 85 { dark += 1 }
+                    if max(r,g,b) - min(r,g,b) > 45 && light > 25 { colored += 1 }
+                }
+            }
+            let paper = tiles.map { $0.sorted()[$0.count * 3 / 4] }.sorted()
+            let white = Double(paper[57])
+            let shadow = paper[57] - paper[6]
+            // Avoid flattening photographic pages, colored seals or fine handwritten marks.
+            if colored > 16000 || dark > 32000 {
+                result.filter = .original
+                result.exposure = white < 160 ? 0.18 : 0
+            } else if shadow > 42 && colored < 40 {
+                result.filter = .light
+                result.contrast = 1.08
+            } else {
+                result.filter = colored >= 40 ? .stamps : .document
+                result.exposure = min(0.8, max(0, 2.2 * log2(238 / max(white, 1))))
+                result.contrast = colored >= 40 ? 1.03 : (dark < 500 ? 1.14 : 1.06)
+            }
+            return result
+        }
+    }
+
     func save(_ pages: [ScanPage], destination: URL) throws {
         guard let first = pages.first else { throw SlideError("أضف صفحة أولا.") }
         let fm = FileManager.default
