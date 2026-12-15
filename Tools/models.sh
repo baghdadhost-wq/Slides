@@ -13,7 +13,7 @@ fetch() {
     echo "$3  $1" | shasum -a 256 -c -
 }
 doc=https://raw.githubusercontent.com/ZZZHANG-jx/DocRes/d3e3a18c7c7ad10e4615ca2eb6a10f83128d8560
-fetch restormer_arch.py "$doc/models/restormer_arch.py" 72ed61dd078d64effe9d263f038c81425ff95e4dea271f8e36b9b7c456762dc6
+fetch restormer_arch.py "$doc/models/restormer_arch.py" 4a6f50552cf21c016f3c38f0302ff9c9cea07a38111c219ef9e67279e60d6915
 fetch f.zip https://codeload.github.com/fabio-sim/DocShadow-ONNX-TensorRT/zip/ec926bf36b4ac0778f836a2d34e27021447df27c b3fea31fecef6d140b64883d8673faf3c0d21c3aed5704fc23adf5c2ea13cb86
 unzip -q f.zip '*/DocShadow/models/*.py' '*/LICENSE'
 mv DocShadow-*/DocShadow .
