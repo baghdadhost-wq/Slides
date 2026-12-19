@@ -30,3 +30,247 @@ enum ScanStorage {
     }
 }
 
+
+import UIKit
+import PDFKit
+import ImageIO
+import UniformTypeIdentifiers
+
+enum PDFTone: String, CaseIterable {
+    case color = "ملون", gray = "رمادي", mono = "أبيض وأسود"
+}
+
+struct PDFSettings {
+    var dpi = 150
+    var quality = 0.68
+    var tone = PDFTone.color
+    var threshold = 165.0
+}
+
+extension ScanStorage {
+    static func inside(_ item: URL, _ folder: URL) -> Bool {
+        let a = item.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        let b = folder.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        return a.starts(with: b)
+    }
+
+    static func list(_ folder: URL, directories: Bool = false, recursive: Bool = true, skipOutputs: Bool = false) throws -> [URL] {
+        let fm = FileManager.default
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey]
+        let items = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles])
+        var result = [URL]()
+        for item in items.sorted(by: { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }) {
+            let info = try item.resourceValues(forKeys: keys)
+            if info.isSymbolicLink == true { continue }
+            if info.isDirectory == true {
+                if skipOutputs && fm.fileExists(atPath: item.appendingPathComponent(".compressed").path) { continue }
+                if directories { result.append(item) }
+                if recursive { result += try list(item, directories: directories, skipOutputs: skipOutputs) }
+            } else if !directories && info.isRegularFile == true && item.pathExtension.lowercased() == "pdf" {
+                result.append(item)
+            }
+        }
+        return result
+    }
+
+    static func relocate(_ item: URL, to folder: URL, name: String? = nil, library: URL = root) throws {
+        guard inside(folder, library), inside(item, library), !inside(library, item), !inside(folder, item)
+        else { throw SlideError("لا يمكن نقل المجلد إلى نفسه أو إلى أحد مجلداته.") }
+        let suffix = item.hasDirectoryPath ? "" : item.pathExtension
+        let stem = suffix.isEmpty ? item.lastPathComponent : item.deletingPathExtension().lastPathComponent
+        let target = try destination(in: folder, name: name ?? stem, suffix: suffix)
+        try FileManager.default.moveItem(at: item, to: target)
+    }
+
+    static func remove(_ item: URL, library: URL = root) throws {
+        guard inside(item, library), !inside(library, item) else { throw SlideError("لا يمكن حذف هذا المجلد.") }
+        try FileManager.default.removeItem(at: item)
+    }
+
+    static func available(_ parent: URL, _ stem: String, suffix: String = "") throws -> URL {
+        var index = 1
+        while true {
+            let base = index == 1 ? stem : stem + " (\(index))"
+            let candidate = parent.appendingPathComponent(base + (suffix.isEmpty ? "" : "." + suffix))
+            if !FileManager.default.fileExists(atPath: candidate.path) {
+                return try destination(in: parent, name: base, suffix: suffix)
+            }
+            index += 1
+        }
+    }
+
+    static func importPDF(_ url: URL, into parent: URL) throws -> URL {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        let fm = FileManager.default
+        let temp = parent.appendingPathComponent("." + UUID().uuidString + ".pdf")
+        defer { try? fm.removeItem(at: temp) }
+        try fm.copyItem(at: url, to: temp)
+        guard let doc = PDFDocument(url: temp), doc.isLocked || doc.pageCount > 0 else { throw SlideError("ملف PDF غير صالح.") }
+        let stem = url.deletingPathExtension().lastPathComponent.replacingOccurrences(of: ":", with: "-")
+        let target = try available(parent, stem, suffix: "pdf")
+        try fm.moveItem(at: temp, to: target)
+        return target
+    }
+
+    static func openPDF(_ url: URL) throws -> PDFDocument {
+        guard let doc = PDFDocument(url: url), !doc.isLocked, doc.pageCount > 0 else {
+            throw SlideError("ملف تالف أو مقفل بكلمة مرور.")
+        }
+        return doc
+    }
+
+    static func verifyPDF(_ file: URL, count: Int) throws {
+        let doc = try openPDF(file)
+        guard doc.pageCount == count, (0..<count).allSatisfy({ doc.page(at: $0) != nil }) else {
+            throw SlideError("تعذر التحقق من كل الصفحات.")
+        }
+    }
+
+    static func mergePDF(_ files: [URL], to target: URL) throws {
+        guard files.count >= 2 else { throw SlideError("حدد ملفين على الأقل.") }
+        let fm = FileManager.default
+        let temp = target.deletingLastPathComponent().appendingPathComponent("." + UUID().uuidString + ".pdf")
+        defer { try? fm.removeItem(at: temp) }
+        let output = PDFDocument()
+        var sources = [PDFDocument]()
+        for file in files {
+            let doc = try openPDF(file)
+            guard doc.allowsDocumentAssembly else { throw SlideError("لا يسمح الملف بالدمج " + file.lastPathComponent) }
+            sources.append(doc)
+            for i in 0..<doc.pageCount {
+                try Task.checkCancellation()
+                guard let page = doc.page(at: i)?.copy() as? PDFPage else { throw SlideError("تعذر نسخ الصفحة.") }
+                output.insert(page, at: output.pageCount)
+            }
+        }
+        guard withExtendedLifetime(sources, { output.write(to: temp) }) else { throw SlideError("تعذر حفظ الدمج.") }
+        try verifyPDF(temp, count: output.pageCount)
+        try fm.moveItem(at: temp, to: target)
+    }
+
+    static func compressPDF(_ file: URL, to target: URL, options: PDFSettings) throws {
+        let doc = try openPDF(file)
+        guard doc.allowsPrinting else { throw SlideError("الملف محمي من الطباعة.") }
+        let temp = target.deletingLastPathComponent().appendingPathComponent("." + UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 595, height: 842))
+        var failure: Error?
+        try renderer.writePDF(to: temp) { writer in
+            for index in 0..<doc.pageCount {
+                do {
+                    try Task.checkCancellation()
+                    try autoreleasepool {
+                        guard let page = doc.page(at: index) else { throw SlideError("صفحة غير قابلة للقراءة.") }
+                        var size = page.bounds(for: .cropBox).size
+                        if abs(page.rotation) % 180 == 90 { size = CGSize(width: size.height, height: size.width) }
+                        guard size.width > 0, size.height > 0, size.width <= 14400, size.height <= 14400 else {
+                            throw SlideError("مقاس الصفحة غير صالح.")
+                        }
+                        let scale = min(CGFloat(options.dpi)/72, 5600/max(size.width,size.height), sqrt(18_000_000/(size.width*size.height)))
+                        let w = max(1, Int((size.width*scale).rounded()))
+                        let h = max(1, Int((size.height*scale).rounded()))
+                        let rgb = options.tone == .color
+                        let space = rgb ? CGColorSpaceCreateDeviceRGB() : CGColorSpaceCreateDeviceGray()
+                        let alpha: CGImageAlphaInfo = rgb ? .noneSkipLast : .none
+                        let failed = SlideError("تعذر ضغط الصفحة \(index + 1).")
+                        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                                  space: space, bitmapInfo: alpha.rawValue) else { throw failed }
+                        let bounds = CGRect(origin: .zero, size: size)
+                        ctx.scaleBy(x: CGFloat(w)/size.width, y: CGFloat(h)/size.height)
+                        ctx.setFillColor(gray: 1, alpha: 1)
+                        ctx.fill(bounds)
+                        page.draw(with: .cropBox, to: ctx)
+                        let image: CGImage
+                        if options.tone == .mono {
+                            guard let raw = ctx.data?.assumingMemoryBound(to: UInt8.self) else { throw failed }
+                            let stride = (w + 7)/8
+                            var bits = [UInt8](repeating: 0, count: stride*h)
+                            let level = UInt8(options.threshold)
+                            let row = ctx.bytesPerRow
+                            for y in 0..<h {
+                                for x in 0..<w where raw[y*row+x] >= level {
+                                    bits[y*stride+x/8] |= 0x80 >> (x%8)
+                                }
+                            }
+                            guard let provider = CGDataProvider(data: Data(bits) as CFData),
+                                  let bw = CGImage(width: w, height: h, bitsPerComponent: 1, bitsPerPixel: 1,
+                                    bytesPerRow: stride, space: space, bitmapInfo: CGBitmapInfo(rawValue: 0),
+                                    provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { throw failed }
+                            image = bw
+                        } else {
+                            let bytes = NSMutableData()
+                            guard let bitmap = ctx.makeImage(),
+                                  let dest = CGImageDestinationCreateWithData(bytes, UTType.jpeg.identifier as CFString, 1, nil) else { throw failed }
+                            CGImageDestinationAddImage(dest, bitmap, [kCGImageDestinationLossyCompressionQuality: options.quality] as CFDictionary)
+                            guard CGImageDestinationFinalize(dest), let provider = CGDataProvider(data: bytes),
+                                  let jpeg = CGImage(jpegDataProviderSource: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else { throw failed }
+                            image = jpeg
+                        }
+                        writer.beginPage(withBounds: bounds, pageInfo: [:])
+                        let output = writer.cgContext
+                        output.saveGState()
+                        output.translateBy(x: 0, y: size.height)
+                        output.scaleBy(x: 1, y: -1)
+                        output.draw(image, in: bounds)
+                        output.restoreGState()
+                    }
+                } catch { failure = error; break }
+            }
+        }
+        if let failure { throw failure }
+        try verifyPDF(temp, count: doc.pageCount)
+        try FileManager.default.moveItem(at: temp, to: target)
+    }
+}
+
+extension ScanStorage {
+    static func compressGroup(_ files: [URL], under folder: URL, options: PDFSettings,
+                              progress: (String) -> Void) throws -> String {
+        guard !files.isEmpty else { throw SlideError("لا توجد ملفات PDF.") }
+        let fm = FileManager.default
+        let group = files.count > 1
+        let out = group ? try available(folder, "نسخ مضغوطة") : folder
+        if group {
+            try fm.createDirectory(at: out, withIntermediateDirectories: false)
+            try Data().write(to: out.appendingPathComponent(".compressed"))
+        }
+        var before: Int64 = 0, after: Int64 = 0
+        var failed = [String]()
+        var saved = 0
+        var path = out.lastPathComponent
+        defer { if group && saved == 0 { try? fm.removeItem(at: out) } }
+        for (index, file) in files.enumerated() {
+            try Task.checkCancellation()
+            progress("ضغط \(index+1) من \(files.count) · " + file.lastPathComponent)
+            do {
+                try autoreleasepool {
+                    guard inside(file, folder) else { throw SlideError("الملف خارج المجلد.") }
+                    var parent = out
+                    if group {
+                        for component in file.deletingLastPathComponent().standardizedFileURL.pathComponents.dropFirst(folder.standardizedFileURL.pathComponents.count) {
+                            parent.appendPathComponent(component, isDirectory: true)
+                        }
+                        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+                    }
+                    let stem = file.deletingPathExtension().lastPathComponent + (group ? "" : " - مضغوط")
+                    let target = try available(parent, stem, suffix: "pdf")
+                    let input = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                    try compressPDF(file, to: target, options: options)
+                    let output = try target.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                    before += Int64(input)
+                    after += Int64(output)
+                    saved += 1
+                    if !group { path = target.lastPathComponent }
+                }
+            } catch is CancellationError { throw CancellationError() }
+            catch { failed.append(file.lastPathComponent + " — " + error.localizedDescription) }
+        }
+        let old = ByteCountFormatter.string(fromByteCount: before, countStyle: .file)
+        let new = ByteCountFormatter.string(fromByteCount: after, countStyle: .file)
+        var report = saved == 0 ? "لم تحفظ أي نسخة." : "تم حفظ \(saved) في \(path)\nقبل الضغط \(old)\nبعد الضغط \(new)"
+        if saved > 0 && after >= before { report += "\nلم يقل الحجم. جرب دقة أقل أو احتفظ بالأصل." }
+        if !failed.isEmpty { report += "\nتعذر ضغط \(failed.count)\n" + failed.prefix(6).joined(separator: "\n") }
+        return report
+    }
+}
