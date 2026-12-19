@@ -162,6 +162,36 @@ enum ScanSmoke {
         try ScanStorage.remove(moved, library: root)
         print("PDF import, ordered merge, three compression modes, nested batch, moves and deletion passed")
 
+
+        let boxMoves = temp.appendingPathComponent("نقل جماعي", isDirectory: true)
+        let a = boxMoves.appendingPathComponent("أ", isDirectory: true)
+        let nested = a.appendingPathComponent("فرع", isDirectory: true)
+        let b = boxMoves.appendingPathComponent("ب", isDirectory: true)
+        try fm.createDirectory(at: nested, withIntermediateDirectories: true)
+        try fm.createDirectory(at: b, withIntermediateDirectories: true)
+        let note = boxMoves.appendingPathComponent("نص.txt")
+        let conflict = b.appendingPathComponent("نص.txt")
+        try Data("أصل".utf8).write(to: note)
+        try Data("قديم".utf8).write(to: conflict)
+        try fm.copyItem(at: pdf, to: nested.appendingPathComponent("صفحات.pdf"))
+        for invalid in [b, a, nested, temp, boxMoves] {
+            do {
+                _ = try ScanStorage.moveItems([a, note], to: invalid, library: boxMoves)
+                preconditionFailure("invalid destination allowed")
+            } catch is SlideError {}
+            precondition(fm.fileExists(atPath: nested.path) && fm.fileExists(atPath: note.path))
+        }
+        let oldNote = try Data(contentsOf: conflict)
+        precondition(oldNote == Data("قديم".utf8))
+        try fm.removeItem(at: conflict)
+        _ = try ScanStorage.moveItems([a, note], to: b, library: boxMoves)
+        precondition(!fm.fileExists(atPath: a.path) && !fm.fileExists(atPath: note.path))
+        precondition(fm.contentsEqual(atPath: pdf.path, andPath: b.appendingPathComponent("أ/فرع/صفحات.pdf").path))
+        _ = try ScanStorage.moveItems([conflict], to: boxMoves, library: boxMoves)
+        let noteData = try Data(contentsOf: note)
+        precondition(noteData == Data("أصل".utf8))
+        print("Mixed batch move, parent move, nested contents, conflict and invalid targets passed")
+
         let zip = try ScanStorage.archive(root)
         defer { try? fm.removeItem(at: zip.deletingLastPathComponent()) }
 

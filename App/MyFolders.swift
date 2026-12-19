@@ -1,3 +1,4 @@
+import CoreTransferable
 import UniformTypeIdentifiers
 import SwiftUI
 import QuickLook
@@ -59,7 +60,20 @@ private struct ExportedFolder: Identifiable {
     let url: URL
 }
 
+private struct FolderDrag: Codable, Transferable {
+    let session: UUID
+    let indices: [Int]
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(contentType: UTType(exportedAs: "com.baghdadhost.slides.folder-move", conformingTo: .data))
+            .visibility(.ownProcess)
+    }
+}
+
 private struct FolderBrowser: View {
+    @State private var session = UUID()
+    @State private var selecting = false
+    @State private var selected: Set<URL> = []
+    @State private var hovered: URL?
     let folder: URL
     @State private var entries: [URL] = []
     @State private var creating = false
@@ -83,11 +97,12 @@ private struct FolderBrowser: View {
     private func reload() {
         do {
             if folder == ScanStorage.root { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
-            entries = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
+            let updated = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
                 .sorted { a,b in
                     if a.hasDirectoryPath != b.hasDirectoryPath { return a.hasDirectoryPath }
                     return a.lastPathComponent.localizedStandardCompare(b.lastPathComponent) == .orderedAscending
                 }
+            if updated != entries { session = UUID(); entries = updated; selected.formIntersection(updated) }
         } catch { errorText = error.localizedDescription }
     }
 
@@ -150,7 +165,7 @@ private struct FolderBrowser: View {
             name = url.hasDirectoryPath ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent
             rename = url
         }
-        Button("نقل", systemImage: "folder") { tools = .move(url) }
+        Button("نقل", systemImage: "folder") { tools = .move([url]) }
         if url.hasDirectoryPath {
             Button("ضغط ملفات PDF داخله") { tools = .compress(url, nil) }
             Button("تصدير ZIP") { share(url) }
@@ -160,47 +175,153 @@ private struct FolderBrowser: View {
         Button("حذف", systemImage: "trash", role: .destructive) { deleting = url }
     }
 
-    private var browser: some View {
-        List {
-            Section {
-                Button("استيراد PDF", systemImage: "square.and.arrow.down") { zipMode = false; importing = true }
-                Button("استيراد ZIP بكامل المجلدات", systemImage: "doc.zipper") { zipMode = true; importing = true }
-                Button("دمج ملفات PDF", systemImage: "doc.on.doc") { tools = .merge(folder) }
-                Button(folder == ScanStorage.root ? "ضغط كل ملفات PDF" : "ضغط ملفات PDF في هذا المجلد",
-                       systemImage: "arrow.down.right.and.arrow.up.left") { tools = .compress(folder, nil) }
-            } footer: { Text("اضغط مطولا على الملف أو المجلد لإعادة التسمية أو النقل أو الحذف.") }
-            if entries.isEmpty {
-                ContentUnavailableView("المجلد فارغ", systemImage: "folder", description: Text("أنشئ مجلدا أو أضف وثيقة من الكاميرا أو الصور أو الملفات."))
-                    .listRowBackground(Color.clear)
+
+    private func clearSelection() {
+        selecting = false
+        selected.removeAll()
+    }
+
+    private func moveDrop(_ drops: [FolderDrag], into destination: URL) -> Bool {
+        hovered = nil
+        guard !busy, !drops.isEmpty, drops.allSatisfy({ $0.session == session }) else { return false }
+        let indices = Set(drops.flatMap(\.indices))
+        guard !indices.isEmpty, indices.allSatisfy({ entries.indices.contains($0) }) else { return false }
+        let items = indices.sorted().map { entries[$0] }
+        guard !items.contains(destination) else {
+            errorText = "ألغ تحديد مجلد الوجهة قبل الإفلات فيه."
+            return false
+        }
+        busy = true
+        activity = "نقل \(items.count) من العناصر…"
+        Task {
+            defer { busy = false; reload() }
+            do {
+                report = try await Task.detached { try ScanStorage.moveItems(items, to: destination) }.value
+                clearSelection()
+            } catch { errorText = error.localizedDescription }
+        }
+        return true
+    }
+
+    private func target<V: View>(_ url: URL, @ViewBuilder content: () -> V) -> some View {
+        content()
+            .background(hovered == url ? Color.teal.opacity(0.22) : Color(uiColor: .secondarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 13))
+            .overlay { if hovered == url {
+                RoundedRectangle(cornerRadius: 13).stroke(Color.teal, lineWidth: 2).allowsHitTesting(false)
+            } }
+            .dropDestination(for: FolderDrag.self) { drops, _ in
+                moveDrop(drops, into: url)
+            } isTargeted: { active in
+                if active { hovered = url } else if hovered == url { hovered = nil }
             }
-            ForEach(entries, id: \.self) { url in
-                if url.hasDirectoryPath {
-                    NavigationLink {
-                        FolderBrowser(folder: url)
-                    } label: {
-                        Label(url.lastPathComponent, systemImage: "folder.fill")
-                    }.contextMenu { actions(url) }
+    }
+
+    private func itemLabel(_ url: URL) -> some View {
+        HStack(spacing: 12) {
+            if selecting {
+                Image(systemName: selected.contains(url) ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(.teal).font(.title3)
+            }
+            Image(systemName: url.hasDirectoryPath ? "folder.fill" : (url.pathExtension.lowercased() == "pdf" ? "doc.richtext" : "doc"))
+                .foregroundStyle(url.hasDirectoryPath ? Color.teal : Color.indigo)
+            Text(url.lastPathComponent).foregroundStyle(.primary).multilineTextAlignment(.leading)
+            Spacer(minLength: 0)
+            if !selecting && url.hasDirectoryPath { Image(systemName: "chevron.forward").foregroundStyle(.secondary) }
+        }.frame(minHeight: 44).contentShape(Rectangle())
+    }
+
+    private func drag(_ url: URL, index: Int) -> FolderDrag {
+        let indices = selected.contains(url) ? entries.indices.filter { selected.contains(entries[$0]) } : [index]
+        return FolderDrag(session: session, indices: indices)
+    }
+
+    private func row(_ url: URL, index: Int) -> some View {
+        HStack(spacing: 10) {
+            Group {
+                if selecting {
+                    Button {
+                        if !selected.insert(url).inserted { selected.remove(url) }
+                    } label: { itemLabel(url) }
+                    .accessibilityValue(selected.contains(url) ? "محدد" : "غير محدد")
+                } else if url.hasDirectoryPath {
+                    NavigationLink { FolderBrowser(folder: url) } label: { itemLabel(url) }
                 } else {
-                    HStack {
-                        Button { preview = url } label: {
-                            Label(url.lastPathComponent, systemImage: url.pathExtension.lowercased() == "pdf" ? "doc.richtext" : "photo")
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }.buttonStyle(.plain)
-                        ShareLink(item: url).labelStyle(.iconOnly).buttonStyle(.borderless)
-                        Menu { actions(url) } label: { Image(systemName: "ellipsis.circle") }.buttonStyle(.borderless)
-                    }.contextMenu { actions(url) }
+                    Button { preview = url } label: { itemLabel(url) }
                 }
             }
+            .buttonStyle(.plain)
+            .draggable(drag(url, index: index)) {
+                Label(selected.contains(url) && selected.count > 1 ? "نقل \(selected.count) عناصر" : url.lastPathComponent,
+                      systemImage: "folder").padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+            }
+            if !selecting {
+                if !url.hasDirectoryPath { ShareLink(item: url).labelStyle(.iconOnly) }
+                Menu { actions(url) } label: { Image(systemName: "ellipsis.circle").frame(width: 36, height: 44) }
+            }
         }
+        .padding(.horizontal, 12).padding(.vertical, 4)
+    }
+
+    private var browser: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 8) {
+                if !selecting {
+                    VStack(alignment: .leading, spacing: 16) {
+                        Button("استيراد PDF", systemImage: "square.and.arrow.down") { zipMode = false; importing = true }
+                        Button("استيراد ZIP بكامل المجلدات", systemImage: "doc.zipper") { zipMode = true; importing = true }
+                        Button("دمج ملفات PDF", systemImage: "doc.on.doc") { tools = .merge(folder) }
+                        Button(folder == ScanStorage.root ? "ضغط كل ملفات PDF" : "ضغط ملفات PDF في هذا المجلد",
+                               systemImage: "arrow.down.right.and.arrow.up.left") { tools = .compress(folder, nil) }
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding()
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 13))
+                }
+                if entries.isEmpty {
+                    ContentUnavailableView("المجلد فارغ", systemImage: "folder", description: Text("أنشئ مجلدا أو أضف وثيقة من الكاميرا أو الصور أو الملفات."))
+                } else {
+                    Text(selecting ? "حدد العناصر ثم اضغط نقل، أو اسحب أحد العناصر المحددة إلى مجلد آخر." : "اسحب الملف أو المجلد وأفلته فوق مجلد، أو اضغط تحديد لنقل عدة عناصر.")
+                        .font(.footnote).foregroundStyle(.secondary).padding(.vertical, 6)
+                    if folder.standardizedFileURL.path != ScanStorage.root.standardizedFileURL.path {
+                        target(folder.deletingLastPathComponent()) {
+                            Label("أفلت هنا للنقل إلى المجلد الأعلى", systemImage: "arrow.up.to.line")
+                                .frame(maxWidth: .infinity, alignment: .leading).padding().foregroundStyle(.teal)
+                        }
+                    }
+                    ForEach(Array(entries.enumerated()), id: \.element) { index, url in
+                        if url.hasDirectoryPath {
+                            target(url) { row(url, index: index) }
+                        } else {
+                            row(url, index: index).background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 13))
+                        }
+                    }
+                }
+            }.padding()
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle(folder.lastPathComponent)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { share(folder) } label: { Label("تصدير المجلد ZIP", systemImage: "square.and.arrow.up") }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button(selecting ? "إلغاء" : "تحديد") {
+                    if selecting { clearSelection() } else { selecting = true }
+                }.disabled(entries.isEmpty && !selecting)
+                if !selecting {
+                    Button { share(folder) } label: { Label("تصدير المجلد ZIP", systemImage: "square.and.arrow.up") }
+                }
             }
             ToolbarItemGroup(placement: .bottomBar) {
-                Button { name = ""; creating = true } label: { Label("مجلد جديد", systemImage: "folder.badge.plus") }
-                Spacer()
-                Button { scanning = true } label: { Label("وثيقة جديدة", systemImage: "doc.viewfinder") }.buttonStyle(.borderedProminent)
+                if selecting {
+                    Button(selected.count == entries.count ? "إلغاء الكل" : "تحديد الكل") {
+                        selected = selected.count == entries.count ? [] : Set(entries)
+                    }
+                    Spacer()
+                    Button("نقل (\(selected.count))") {
+                        tools = .move(entries.filter { selected.contains($0) })
+                    }.buttonStyle(.borderedProminent).disabled(selected.isEmpty)
+                } else {
+                    Button { name = ""; creating = true } label: { Label("مجلد جديد", systemImage: "folder.badge.plus") }
+                    Spacer()
+                    Button { scanning = true } label: { Label("وثيقة جديدة", systemImage: "doc.viewfinder") }.buttonStyle(.borderedProminent)
+                }
             }
         }
         .disabled(busy)
@@ -223,6 +344,7 @@ private struct FolderBrowser: View {
         }
         .sheet(item: $tools, onDismiss: {
             reload()
+            if pendingReport != nil && selecting { clearSelection() }
             report = pendingReport
             pendingReport = nil
         }) { action in
@@ -280,7 +402,7 @@ private struct FolderBrowser: View {
 }
 
 private enum FolderAction: Identifiable {
-    case move(URL), merge(URL), compress(URL, URL?)
+    case move([URL]), merge(URL), compress(URL, URL?)
     var id: String { String(describing: self) }
 }
 
@@ -302,13 +424,12 @@ private struct FolderTools: View {
         NavigationStack {
             Form {
                 switch action {
-                case .move(let item):
-                    Section("نقل " + item.lastPathComponent + " إلى") {
+                case .move(let items):
+                    Section("نقل " + (items.count == 1 ? items[0].lastPathComponent : String(items.count) + " عناصر") + " إلى") {
                         ForEach(files, id: \.self) { folder in
                             Button(relative(folder, to: ScanStorage.root)) {
                                 run("نقل…") {
-                                    try ScanStorage.relocate(item, to: folder)
-                                    return "تم النقل إلى " + folder.lastPathComponent
+                                    try ScanStorage.moveItems(items, to: folder)
                                 }
                             }
                         }
@@ -453,10 +574,16 @@ private struct FolderTools: View {
         do {
             files = try await Task.detached { () throws -> [URL] in
                 switch mode {
-                case .move(let item):
+                case .move(let items):
                     let root = ScanStorage.root
                     let folders = [root] + (try ScanStorage.list(root, directories: true))
-                    return folders.filter { !ScanStorage.inside($0, item) && $0.standardizedFileURL.path != item.deletingLastPathComponent().standardizedFileURL.path }
+                    guard let first = items.first else { return [] }
+                    let parent = first.deletingLastPathComponent().standardizedFileURL.path
+                    let directories = items.filter { $0.hasDirectoryPath }
+                    return folders.filter { candidate in
+                        candidate.standardizedFileURL.path != parent &&
+                        !directories.contains(where: { ScanStorage.inside(candidate, $0) })
+                    }
                 case .merge(let folder): return try ScanStorage.list(folder)
                 case .compress(let folder, let single):
                     if let single { return [single] }

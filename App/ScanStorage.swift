@@ -371,3 +371,49 @@ extension ScanStorage {
         return target
     }
 }
+
+extension ScanStorage {
+    // Selection and drag both operate on siblings. Validate the whole batch before changing any path.
+    static func moveItems(_ items: [URL], to folder: URL, library: URL = root) throws -> String {
+        let fm = FileManager.default
+        guard let first = items.first, inside(folder, library),
+              try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
+            throw SlideError("اختر مجلدا صالحا للنقل.")
+        }
+        let source = first.deletingLastPathComponent().standardizedFileURL
+        let destination = folder.resolvingSymlinksInPath().standardizedFileURL
+        guard source.resolvingSymlinksInPath().path != destination.path else {
+            throw SlideError("العناصر موجودة في هذا المجلد بالفعل.")
+        }
+        var plan = [(URL, URL)]()
+        var names = Set<String>()
+        for item in items {
+            guard item.deletingLastPathComponent().standardizedFileURL.path == source.path,
+                  inside(item, library), !inside(library, item), !inside(destination, item),
+                  fm.fileExists(atPath: item.path),
+                  try item.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
+                throw SlideError("تأكد من وجود العناصر ومن عدم نقل مجلد إلى نفسه أو أحد مجلداته الفرعية.")
+            }
+            let target = destination.appendingPathComponent(item.lastPathComponent, isDirectory: item.hasDirectoryPath)
+            guard names.insert(item.lastPathComponent).inserted, !fm.fileExists(atPath: target.path) else {
+                throw SlideError("الاسم «\(item.lastPathComponent)» موجود في الوجهة. لم ينقل أي عنصر.")
+            }
+            plan.append((item, target))
+        }
+        var completed = [(URL, URL)]()
+        do {
+            for (old, new) in plan {
+                try fm.moveItem(at: old, to: new)
+                completed.append((old, new))
+            }
+        } catch {
+            var left = 0
+            for (old, new) in completed.reversed() {
+                do { try fm.moveItem(at: new, to: old) } catch { left += 1 }
+            }
+            if left > 0 { throw SlideError("توقف النقل. بقي \(left) من العناصر في المجلد الجديد. راجع المجلدين.") }
+            throw error
+        }
+        return "تم نقل \(items.count) إلى «\(folder.lastPathComponent)»."
+    }
+}
