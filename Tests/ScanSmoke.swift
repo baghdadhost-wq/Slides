@@ -83,6 +83,42 @@ enum ScanSmoke {
         let duplicate = try? ScanStorage.destination(in: sub, name: "مستند", suffix: "pdf")
         precondition(duplicate == nil)
 
+
+        // Use distinct page sizes and an asymmetric ink mark to catch ordering, blank and flipped output.
+        let fixture = temp.appendingPathComponent("fixture.pdf")
+        let box = CGRect(x: 0, y: 0, width: 360, height: 540)
+        try UIGraphicsPDFRenderer(bounds: box).writePDF(to: fixture) { writer in
+            writer.beginPage()
+            UIColor.white.setFill()
+            writer.cgContext.fill(box)
+            UIColor.black.setFill()
+            writer.cgContext.fill(CGRect(x: 20, y: 20, width: 100, height: 100))
+            ("مرحبا بالعالم" as NSString).draw(at: CGPoint(x: 140, y: 180), withAttributes: [.font: UIFont.systemFont(ofSize: 21)])
+        }
+        let ordered = temp.appendingPathComponent("ordered.pdf")
+        try ScanStorage.mergePDF([fixture, pdf], to: ordered)
+        let book = try ScanStorage.openPDF(ordered)
+        precondition(book.pageCount == 3 && book.page(at: 0)!.bounds(for: .mediaBox) == box)
+        precondition(book.page(at: 0)!.string?.isEmpty == false)
+        func samples(_ url: URL) throws -> [UInt8] {
+            let input = try ScanStorage.openPDF(url)
+            let canvas = CGContext(data: nil, width: 360, height: 540, bitsPerComponent: 8, bytesPerRow: 360,
+                                   space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
+            canvas.setFillColor(gray: 1, alpha: 1)
+            canvas.fill(box)
+            input.page(at: 0)!.draw(with: .mediaBox, to: canvas)
+            let pixels = canvas.data!.assumingMemoryBound(to: UInt8.self)
+            return [pixels[60*360+60], pixels[480*360+60], pixels[60*360+300]]
+        }
+        let ink = try samples(fixture)
+        precondition(ink.min()! < 32 && ink.max()! > 220)
+        for tone in PDFTone.allCases {
+            let path = temp.appendingPathComponent("mark-" + tone.rawValue + ".pdf")
+            try ScanStorage.compressPDF(fixture, to: path, options: PDFSettings(dpi: 96, tone: tone))
+            let dots = try samples(path)
+            precondition(Swift.zip(ink, dots).allSatisfy { abs(Int($0.0) - Int($0.1)) < 24 })
+        }
+
         let original = try Data(contentsOf: pdf)
         let imported = try ScanStorage.importPDF(pdf, into: root)
         let second = try ScanStorage.importPDF(pdf, into: root)
