@@ -164,6 +164,42 @@ enum ScanSmoke {
 
         let zip = try ScanStorage.archive(root)
         defer { try? fm.removeItem(at: zip.deletingLastPathComponent()) }
+
+        let restoreParent = temp.appendingPathComponent("الاستعادة", isDirectory: true)
+        try fm.createDirectory(at: restoreParent, withIntermediateDirectories: true)
+        let restored = try ScanStorage.restoreZIP(zip, into: restoreParent)
+        precondition(restored.lastPathComponent == "وثائق")
+        let again = try ScanStorage.restoreZIP(zip, into: restoreParent)
+        precondition(again.lastPathComponent == "وثائق (2)")
+        for path in try fm.subpathsOfDirectory(atPath: root.path) {
+            let src = root.appendingPathComponent(path)
+            var directory: ObjCBool = false
+            precondition(fm.fileExists(atPath: src.path, isDirectory: &directory))
+            for tree in [restored, again] {
+                let copy = tree.appendingPathComponent(path)
+                var flag: ObjCBool = false
+                precondition(fm.fileExists(atPath: copy.path, isDirectory: &flag))
+                precondition(flag.boolValue == directory.boolValue)
+                if !flag.boolValue { precondition(fm.contentsEqual(atPath: src.path, andPath: copy.path)) }
+            }
+        }
+        let loose = temp.appendingPathComponent("متنوع.zip")
+        try fm.zipItem(at: root, to: loose, shouldKeepParent: false)
+        let unpacked = try ScanStorage.restoreZIP(loose, into: restoreParent)
+        precondition(unpacked.lastPathComponent == "متنوع")
+        precondition(fm.fileExists(atPath: unpacked.appendingPathComponent("مجلد داخلي/فارغ").path))
+        let badZip = temp.appendingPathComponent("bad.zip")
+        var corrupt = try Data(contentsOf: zip)
+        corrupt.removeLast(10)
+        try corrupt.write(to: badZip)
+        do {
+            _ = try ScanStorage.restoreZIP(badZip, into: restoreParent)
+            preconditionFailure("incomplete archive was accepted")
+        } catch {}
+        let finished = try fm.contentsOfDirectory(atPath: restoreParent.path)
+        precondition(finished.count == 3)
+        print("ZIP restore passed: Arabic paths, nested and empty directories, byte equality, collisions, multiple roots and incomplete archive")
+
         let folder = temp.appendingPathComponent("expanded")
         try fm.unzipItem(at: zip, to: folder)
         for name in ["فارغ","صورة.jpg","مستند.pdf"] {

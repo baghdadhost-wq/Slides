@@ -274,3 +274,100 @@ extension ScanStorage {
         return report
     }
 }
+
+// ZIPFoundation can stop iteration at an encrypted or damaged entry.
+// Verify the declared count before publishing the staged tree.
+extension ScanStorage {
+    private static func zipCount(_ source: URL) throws -> UInt64 {
+        let bad = SlideError("ملف ZIP غير مكتمل أو مقسم إلى أجزاء.")
+        let handle = try FileHandle(forReadingFrom: source)
+        defer { try? handle.close() }
+        let length = try handle.seekToEnd()
+        let n = Int(min(length, 65535 + 22 + 20))
+        try handle.seek(toOffset: length - UInt64(n))
+        guard n >= 22, let tail = try handle.read(upToCount: n), tail.count == n else { throw bad }
+        func number(_ data: Data, _ i: Int, _ bytes: Int) -> UInt64 {
+            var result: UInt64 = 0
+            for j in 0..<bytes { result |= UInt64(data[i+j]) << (8*j) }
+            return result
+        }
+        for i in stride(from: n-22, through: 0, by: -1) where tail[i] == 0x50 {
+            guard number(tail,i,4) == 0x06054b50, number(tail,i+20,2) == UInt64(n-i-22) else { continue }
+            guard number(tail,i+4,4) == 0 else { throw bad }
+            if i >= 20 && number(tail,i-20,4) == 0x07064b50 {
+                let offset = number(tail,i-12,8)
+                guard offset < length else { throw bad }
+                try handle.seek(toOffset: offset)
+                guard let record = try handle.read(upToCount: 56), record.count == 56,
+                      number(record,0,4) == 0x06064b50, number(record,16,8) == 0 else { throw bad }
+                return number(record,32,8)
+            }
+            return number(tail,i+10,2)
+        }
+        throw bad
+    }
+
+    static func restoreZIP(_ source: URL, into parent: URL, progress: (Int, UInt64) -> Void = { _,_ in }) throws -> URL {
+        let access = source.startAccessingSecurityScopedResource()
+        defer { if access { source.stopAccessingSecurityScopedResource() } }
+        let fm = FileManager.default
+        let expected = try zipCount(source)
+        guard expected > 0 else { throw SlideError("الأرشيف فارغ.") }
+        let archive = try Archive(url: source, accessMode: .read)
+        let stage = parent.appendingPathComponent(".restore-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: stage, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: stage) }
+        var count = 0
+        let capacity = try? parent.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
+        var remaining = UInt64(max(0, (capacity ?? Int.max) - 16*1024*1024))
+        let damaged = SlideError("الأرشيف تالف أو مشفر أو يحتوي على عناصر غير مدعومة. لم يتم استيراد أي جزء منه.")
+        for entry in archive {
+            try Task.checkCancellation()
+            count += 1
+            if count == 1 || count % 25 == 0 || UInt64(count) == expected { progress(count, expected) }
+            try autoreleasepool {
+                let path = entry.path.replacingOccurrences(of: "\\", with: "/")
+                let parts = path.split(separator: "/").filter { $0 != "." }
+                guard !path.hasPrefix("/"), !path.utf8.contains(0), !parts.contains(".."),
+                      parts.first?.hasSuffix(":") != true, entry.type != .symlink else {
+                    throw SlideError("يحتوي الأرشيف على رابط أو مسار غير آمن.")
+                }
+                if parts.isEmpty && entry.type == .directory { return }
+                guard !parts.isEmpty else { throw damaged }
+                let output = stage.appendingPathComponent(parts.joined(separator: "/"), isDirectory: entry.type == .directory)
+                guard inside(output, stage), !inside(stage, output) else { throw damaged }
+                if entry.type == .directory {
+                    try fm.createDirectory(at: output, withIntermediateDirectories: true)
+                    return
+                }
+                guard entry.uncompressedSize <= remaining else { throw SlideError("مساحة الجهاز لا تكفي لفك الأرشيف.") }
+                remaining -= entry.uncompressedSize
+                try fm.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
+                guard !fm.fileExists(atPath: output.path), fm.createFile(atPath: output.path, contents: nil) else {
+                    throw SlideError("تعذر إنشاء ملف أو تكرر مساره داخل الأرشيف.")
+                }
+                let file = try FileHandle(forWritingTo: output)
+                defer { try? file.close() }
+                var written: UInt64 = 0
+                let crc = try archive.extract(entry, bufferSize: 65536) { data in
+                    try Task.checkCancellation()
+                    guard UInt64(data.count) <= entry.uncompressedSize - written else { throw damaged }
+                    try file.write(contentsOf: data)
+                    written += UInt64(data.count)
+                }
+                guard written == entry.uncompressedSize, crc == entry.checksum else { throw damaged }
+            }
+        }
+        guard UInt64(count) == expected else { throw damaged }
+        try Task.checkCancellation()
+        let roots = try fm.contentsOfDirectory(at: stage, includingPropertiesForKeys: [.isDirectoryKey])
+        // A folder exported by Slides already has its own top-level directory.
+        let single = roots.count == 1 && roots[0].hasDirectoryPath && !roots[0].lastPathComponent.hasPrefix(".")
+        let payload = single ? roots[0] : stage
+        var stem = single ? payload.lastPathComponent : source.deletingPathExtension().lastPathComponent
+        if stem.isEmpty || stem.hasPrefix(".") || stem.contains(":") { stem = "أرشيف مستورد" }
+        let target = try available(parent, stem)
+        try fm.moveItem(at: payload, to: target)
+        return target
+    }
+}

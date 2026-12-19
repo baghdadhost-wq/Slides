@@ -70,6 +70,8 @@ private struct FolderBrowser: View {
     @State private var errorText: String?
     @State private var busy = false
     @State private var importing = false
+    @State private var zipMode = false
+    @State private var restoration: Task<URL, Error>?
     @State private var rename: URL?
     @State private var deleting: URL?
     @State private var tools: FolderAction?
@@ -97,6 +99,29 @@ private struct FolderBrowser: View {
             do {
                 let result = try await Task.detached { try ScanStorage.archive(url) }.value
                 export = ExportedFolder(url: result)
+            } catch { errorText = error.localizedDescription }
+        }
+    }
+
+    private func restore(_ url: URL) {
+        activity = "فتح الأرشيف…"
+        busy = true
+        let parent = folder
+        let worker = Task.detached(priority: .userInitiated) {
+            try ScanStorage.restoreZIP(url, into: parent) { index, total in
+                DispatchQueue.main.async {
+                    if restoration != nil { activity = "استيراد ZIP · \(index) من \(total)" }
+                }
+            }
+        }
+        restoration = worker
+        Task { @MainActor in
+            defer { busy = false; restoration = nil; reload() }
+            do {
+                let target = try await worker.value
+                report = "تم استيراد المجلد «\(target.lastPathComponent)» بكامل تفرعاته."
+            } catch is CancellationError {
+                report = "ألغي الاستيراد ولم تتغير ملفاتك."
             } catch { errorText = error.localizedDescription }
         }
     }
@@ -138,7 +163,8 @@ private struct FolderBrowser: View {
     private var browser: some View {
         List {
             Section {
-                Button("استيراد PDF", systemImage: "square.and.arrow.down") { importing = true }
+                Button("استيراد PDF", systemImage: "square.and.arrow.down") { zipMode = false; importing = true }
+                Button("استيراد ZIP بكامل المجلدات", systemImage: "doc.zipper") { zipMode = true; importing = true }
                 Button("دمج ملفات PDF", systemImage: "doc.on.doc") { tools = .merge(folder) }
                 Button(folder == ScanStorage.root ? "ضغط كل ملفات PDF" : "ضغط ملفات PDF في هذا المجلد",
                        systemImage: "arrow.down.right.and.arrow.up.left") { tools = .compress(folder, nil) }
@@ -178,13 +204,21 @@ private struct FolderBrowser: View {
             }
         }
         .disabled(busy)
-        .overlay { if busy { ProgressView(activity).padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16)) } }
+        .overlay { if busy { VStack(spacing: 12) {
+                ProgressView(activity)
+                if let restoration { Button("إلغاء الاستيراد") { restoration.cancel() } }
+            }.padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16)) } }
     }
 
     var body: some View {
         browser
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.pdf], allowsMultipleSelection: true) { result in
-            do { receive(try result.get()) }
+        .fileImporter(isPresented: $importing, allowedContentTypes: zipMode ? [.zip] : [.pdf], allowsMultipleSelection: !zipMode) { result in
+            do {
+                let urls = try result.get()
+                if zipMode {
+                    if let url = urls.first { restore(url) }
+                } else { receive(urls) }
+            }
             catch { errorText = error.localizedDescription }
         }
         .sheet(item: $tools, onDismiss: {
