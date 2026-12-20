@@ -53,13 +53,24 @@ struct ScanEditor: View {
                     }
                 } else {
                     Spacer()
-                    ContentUnavailableView("إضافة صفحات", systemImage: "doc.viewfinder",
-                        description: Text("امسح الأوراق بالكاميرا أو اختر صورا بالترتيب الذي تريده للوثيقة."))
+                    VStack(spacing: 14) {
+                        if verticalSize != .compact {
+                            StudioArtwork(slides: false).frame(height: 152)
+                                .padding(.vertical, 14).background(Studio.ink(false), in: RoundedRectangle(cornerRadius: 26))
+                                .frame(maxWidth: 390)
+                        }
+                        Text("أضف أول صفحة").font(.title2.bold())
+                        Text("امسح الورقة بالكاميرا أو اختر الصور بترتيب الصفحات.")
+                            .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    }.padding(.horizontal,14)
                     Spacer()
                 }
                 if !editing && (verticalSize != .compact || pages.isEmpty) { sources }
             }
             .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Studio.paper.ignoresSafeArea())
+            .tint(Studio.jade)
             .navigationTitle("وثيقة جديدة").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -145,12 +156,13 @@ struct ScanEditor: View {
                     }
                     camera = true
                 }
-            } label: { Label("كاميرا", systemImage: "camera") }
+            } label: { Label("كاميرا", systemImage: "camera.fill").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent)
             PhotosPicker(selection: $photos, selectionBehavior: .ordered, matching: .images) {
-                Label("الصور", systemImage: "photo")
+                Label("الصور", systemImage: "photo.on.rectangle").frame(maxWidth: .infinity)
             }
-            Button { files = true } label: { Label("ملفات", systemImage: "folder") }
-        }.buttonStyle(.bordered).font(.subheadline).padding(.vertical, 6)
+            Button { files = true } label: { Label("ملفات", systemImage: "folder.fill").frame(maxWidth: .infinity) }
+        }.buttonStyle(.bordered).font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7)
+            .padding(7).background(.thinMaterial,in: RoundedRectangle(cornerRadius: 18)).padding(.bottom,4)
     }
 
     private var pageControls: some View {

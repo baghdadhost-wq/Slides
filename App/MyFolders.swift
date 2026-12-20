@@ -25,33 +25,148 @@ struct SlidesHome: View {
                             Button { choice = nil } label: { Label("الرئيسية", systemImage: "house") }
                         }
                     }
-            }.environment(\.layoutDirection, .rightToLeft)
+            }.tint(Studio.jade).environment(\.layoutDirection, .rightToLeft)
         case nil:
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    Text("اختر مساحة العمل").font(.largeTitle.bold()).padding(.bottom, 12)
-                    tile("Slides", "عرض الشرائح والتحكم بشاشة الجمهور", "rectangle.on.rectangle", .indigo, .slides)
-                    tile("My Folders", "مسح الوثائق وتنظيم الملفات", "folder.fill", .teal, .folders)
-                }.padding(24).frame(maxWidth: 600).frame(maxWidth: .infinity)
-            }.defaultScrollAnchor(.center)
-             .background(Color(uiColor: .systemGroupedBackground))
-             .environment(\.layoutDirection, .rightToLeft)
+            GeometryReader { proxy in
+                let wide = proxy.size.width >= 690
+                let stack = wide ? AnyLayout(HStackLayout(spacing: 24)) : AnyLayout(VStackLayout(spacing: 18))
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 26) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "square.stack.3d.up.fill").foregroundStyle(Studio.violet)
+                                Text("Slides").font(.system(.headline, design: .rounded, weight: .bold))
+                            }.environment(\.layoutDirection, .leftToRight)
+                            Text("مساحة العمل").font(.largeTitle.bold())
+                        }
+                        stack {
+                            tile(true, wide: wide)
+                            tile(false, wide: wide)
+                        }
+                    }
+                    .frame(maxWidth: 960)
+                    .padding(wide ? 38 : 20)
+                    .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+                }
+            }
+            .background(Studio.paper.ignoresSafeArea())
+            .environment(\.layoutDirection, .rightToLeft)
         }
     }
 
-    private func tile(_ title: String, _ subtitle: String, _ symbol: String, _ color: Color, _ target: Choice) -> some View {
-        Button { choice = target } label: {
-            HStack(spacing: 16) {
-                Image(systemName: symbol).font(.title).foregroundStyle(color)
-                    .frame(width: 56, height: 56).background(color.opacity(0.12), in: RoundedRectangle(cornerRadius: 15))
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(title).font(.title2.bold())
-                    Text(subtitle).font(.subheadline).foregroundStyle(.secondary)
+    private func tile(_ presenting: Bool, wide: Bool) -> some View {
+        Button { choice = presenting ? .slides : .folders } label: {
+            VStack(alignment: .leading, spacing: 12) {
+                StudioArtwork(slides: presenting)
+                    .frame(maxWidth: .infinity).frame(height: wide ? 200 : 124)
+                HStack {
+                    Text(presenting ? "Slides" : "My Folders")
+                        .font(.system(.title, design: .rounded, weight: .bold))
+                    Spacer()
+                    Image(systemName: "arrow.forward")
+                        .font(.headline).frame(width: 38,height: 38)
+                        .background(.white.opacity(0.19), in: Circle())
+                }
+                Text(presenting ? "قدم عرضك وتابع ملاحظاتك الخاصة" : "امسح الوثائق ونظم ملفاتك")
+                    .font(.subheadline.weight(.medium)).foregroundStyle(.white.opacity(0.94))
+            }
+            .foregroundStyle(.white).padding(22)
+            .background(Studio.ink(presenting), in: RoundedRectangle(cornerRadius: 28))
+            .overlay { RoundedRectangle(cornerRadius: 28).strokeBorder(.white.opacity(0.16)) }
+            .shadow(color: (presenting ? Studio.violet : Studio.jade).opacity(0.21), radius: 14, y: 9)
+            .contentShape(RoundedRectangle(cornerRadius: 28))
+        }.buttonStyle(StudioPress())
+    }
+}
+
+enum Studio {
+    static let violet = Color(red: 0.42, green: 0.34, blue: 0.91)
+    static let jade = Color(uiColor: UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(red: 0.25, green: 0.87, blue: 0.75, alpha: 1)
+        : UIColor(red: 0.01, green: 0.43, blue: 0.39, alpha: 1)
+    })
+    static let lavender = Color(red: 0.73, green: 0.70, blue: 1)
+    static let mint = Color(red: 0.36, green: 0.92, blue: 0.80)
+    static let night = Color(red: 0.049, green: 0.061, blue: 0.108)
+    static let panel = Color(red: 0.097, green: 0.115, blue: 0.18)
+    static let paper = LinearGradient(colors: [violet.opacity(0.075), .clear, jade.opacity(0.06)],
+        startPoint: .topTrailing, endPoint: .bottomLeading)
+    static func ink(_ slides: Bool) -> LinearGradient {
+        LinearGradient(colors: slides ? [Color(red: 0.18,green: 0.15,blue: 0.46), violet] :
+            [Color(red: 0.02,green: 0.22,blue: 0.26), Color(red: 0,green: 0.52,blue: 0.46)],
+            startPoint: .bottomLeading, endPoint: .topTrailing)
+    }
+}
+
+struct StudioPress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.scaleEffect(configuration.isPressed ? 0.975 : 1)
+            .opacity(configuration.isPressed ? 0.85 : 1)
+            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
+    }
+}
+
+// Vector miniatures scale with the available space on both iPad and iPhone.
+struct StudioArtwork: View {
+    let slides: Bool
+    var body: some View {
+        GeometryReader { proxy in
+            let scale = min(proxy.size.width / 236, proxy.size.height / 134)
+            ZStack {
+                ForEach(0..<3, id: \.self) { i in
+                    Ellipse().stroke(.white.opacity(0.13),lineWidth: 1)
+                        .frame(width: CGFloat(160+i*32), height: CGFloat(70+i*20)).rotationEffect(.degrees(-13))
+                }
+                if slides { deck } else { folder }
+                Image(systemName: "sparkle").offset(x: -94,y: -29)
+                Image(systemName: "sparkle").font(.caption).offset(x: 98,y: 29)
+            }
+            .foregroundStyle(.white)
+            .frame(width: 236,height: 134).scaleEffect(scale)
+            .position(x: proxy.size.width/2, y: proxy.size.height/2)
+        }.environment(\.layoutDirection, .leftToRight).accessibilityHidden(true)
+    }
+
+    private var deck: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 13).fill(Studio.lavender.gradient)
+                .frame(width: 136,height: 88).rotationEffect(.degrees(12)).offset(x: 13,y: -8)
+            HStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 7) {
+                    Capsule().fill(Studio.violet).frame(width: 42,height: 7)
+                    ForEach([50,36,45], id: \.self) { n in
+                        Capsule().fill(Studio.violet.opacity(0.21)).frame(width: CGFloat(n),height: 4)
+                    }
+                }
+                HStack(alignment: .bottom, spacing: 4) {
+                    ForEach([18,34,46],id: \.self) { n in
+                        Capsule().fill(n == 34 ? Studio.mint : Studio.violet).frame(width: 11,height: CGFloat(n))
+                    }
+                }
+            }.frame(width: 140,height: 90).background(.white,in: RoundedRectangle(cornerRadius: 13))
+                .shadow(color: .black.opacity(0.2),radius: 9,y: 6).rotationEffect(.degrees(-6)).offset(x: -9,y: 4)
+            Image(systemName: "play.fill").font(.headline).foregroundStyle(Studio.night)
+                .frame(width: 40,height: 40).background(Studio.mint.gradient,in: Circle()).offset(x: 60,y: 36)
+        }
+    }
+
+    private var folder: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 12).fill(Studio.mint).frame(width: 141,height: 82).offset(y: 10)
+            RoundedRectangle(cornerRadius: 9).fill(Studio.mint).frame(width: 65,height: 30).offset(x: -38,y: -27)
+            RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.68)).frame(width: 98,height: 83)
+                .rotationEffect(.degrees(-12)).offset(x: -8,y: -10)
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach([43,72,58],id: \.self) { n in
+                    Capsule().fill(Studio.jade.opacity(0.4)).frame(width: CGFloat(n),height: 4)
                 }
                 Spacer()
-                Image(systemName: "chevron.forward").foregroundStyle(.secondary)
-            }.padding(20).background(.background, in: RoundedRectangle(cornerRadius: 22))
-        }.buttonStyle(.plain)
+            }.padding(14).frame(width: 104,height: 86).background(.white,in: RoundedRectangle(cornerRadius: 8))
+                .rotationEffect(.degrees(7)).offset(x: 6,y: -13)
+            RoundedRectangle(cornerRadius: 13).fill(LinearGradient(colors: [Studio.mint,Color(red: 0.04,green: 0.66,blue: 0.57)],startPoint: .topLeading,endPoint: .bottomTrailing))
+                .frame(width: 154,height: 64).overlay { Image(systemName:"doc.viewfinder").font(.title) }
+                .shadow(color: .black.opacity(0.14),radius: 6,y: 5).offset(y: 23)
+        }.rotationEffect(.degrees(-5))
     }
 }
 
@@ -71,6 +186,7 @@ private struct FolderDrag: Codable, Transferable {
 
 private struct FolderBrowser: View {
     @State private var session = UUID()
+    @State private var query = ""
     @State private var selecting = false
     @State private var selected: Set<URL> = []
     @State private var hovered: URL?
@@ -223,9 +339,17 @@ private struct FolderBrowser: View {
                 Image(systemName: selected.contains(url) ? "checkmark.circle.fill" : "circle")
                     .foregroundStyle(.teal).font(.title3)
             }
-            Image(systemName: url.hasDirectoryPath ? "folder.fill" : (url.pathExtension.lowercased() == "pdf" ? "doc.richtext" : "doc"))
-                .foregroundStyle(url.hasDirectoryPath ? Color.teal : Color.indigo)
-            Text(url.lastPathComponent).foregroundStyle(.primary).multilineTextAlignment(.leading)
+            let pdf = url.pathExtension.lowercased() == "pdf"
+            let color = url.hasDirectoryPath ? Studio.jade : (pdf ? Color.red : Color.indigo)
+            Image(systemName: url.hasDirectoryPath ? "folder.fill" : (pdf ? "doc.richtext.fill" : "doc.fill"))
+                .font(.title3).foregroundStyle(color).frame(width: 42,height: 42)
+                .background(color.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+            VStack(alignment: .leading,spacing: 3) {
+                Text(url.lastPathComponent).font(.body.weight(.medium)).foregroundStyle(.primary)
+                    .lineLimit(2).truncationMode(.middle).multilineTextAlignment(.leading)
+                Text(url.hasDirectoryPath ? "مجلد" : url.pathExtension.uppercased())
+                    .font(.caption2.bold()).foregroundStyle(.secondary)
+            }
             Spacer(minLength: 0)
             if !selecting && url.hasDirectoryPath { Image(systemName: "chevron.forward").foregroundStyle(.secondary) }
         }.frame(minHeight: 44).contentShape(Rectangle())
@@ -263,20 +387,62 @@ private struct FolderBrowser: View {
         .padding(.horizontal, 12).padding(.vertical, 4)
     }
 
+    private var visibleIndices: [Int] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return entries.indices.filter { term.isEmpty || entries[$0].lastPathComponent.localizedStandardContains(term) }
+    }
+
+    private func tool(_ name: String, _ icon: String, _ color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 7) {
+                Image(systemName: icon).font(.title3.weight(.semibold)).foregroundStyle(color)
+                    .frame(width: 40,height: 40).background(color.opacity(0.12), in: Circle())
+                Text(name).font(.caption.weight(.semibold)).foregroundStyle(.primary)
+                    .lineLimit(2).minimumScaleFactor(0.85)
+            }.frame(maxWidth: .infinity,minHeight: 86)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 17))
+        }.buttonStyle(StudioPress())
+    }
+
+    private var shortcuts: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4),spacing: 8) {
+            tool("استيراد PDF", "arrow.down.doc.fill", .red) { zipMode = false; importing = true }
+            tool("استيراد ZIP", "doc.zipper", .orange) { zipMode = true; importing = true }
+            tool("دمج PDF", "square.stack.3d.up.fill", .indigo) { tools = .merge(folder) }
+            tool("ضغط PDF", "arrow.down.right.and.arrow.up.left", Studio.jade) { tools = .compress(folder, nil) }
+        }
+    }
+
     private var browser: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 8) {
-                if !selecting {
-                    VStack(alignment: .leading, spacing: 16) {
-                        Button("استيراد PDF", systemImage: "square.and.arrow.down") { zipMode = false; importing = true }
-                        Button("استيراد ZIP بكامل المجلدات", systemImage: "doc.zipper") { zipMode = true; importing = true }
-                        Button("دمج ملفات PDF", systemImage: "doc.on.doc") { tools = .merge(folder) }
-                        Button(folder == ScanStorage.root ? "ضغط كل ملفات PDF" : "ضغط ملفات PDF في هذا المجلد",
-                               systemImage: "arrow.down.right.and.arrow.up.left") { tools = .compress(folder, nil) }
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding()
-                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 13))
+        let indices = visibleIndices
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 9) {
+                if !selecting && query.isEmpty {
+                    Button { scanning = true } label: {
+                        HStack(spacing: 14) {
+                            Image(systemName: "doc.viewfinder").font(.largeTitle)
+                                .frame(width: 54,height: 54).background(.white.opacity(0.14),in: RoundedRectangle(cornerRadius: 16))
+                            VStack(alignment: .leading,spacing: 5) {
+                                Text("مسح وثيقة").font(.title3.bold())
+                                Text("الكاميرا أو الصور أو الملفات").font(.subheadline).foregroundStyle(.white.opacity(0.9))
+                            }
+                            Spacer()
+                            Image(systemName: "plus").font(.headline).frame(width: 34,height: 34)
+                                .background(.white.opacity(0.16),in: Circle())
+                        }.padding(16).foregroundStyle(.white)
+                            .background(Studio.ink(false), in: RoundedRectangle(cornerRadius: 21))
+                    }.buttonStyle(StudioPress())
+                    shortcuts
                 }
-                if entries.isEmpty {
+                HStack {
+                    Text(query.isEmpty ? "المحتويات" : "نتائج البحث").font(.headline)
+                    Text("\(indices.count)").font(.caption.bold().monospacedDigit()).foregroundStyle(Studio.jade)
+                        .padding(.horizontal,9).padding(.vertical,4).background(Studio.jade.opacity(0.12), in: Capsule())
+                    Spacer()
+                }.padding(.top,8)
+                if indices.isEmpty && !query.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                } else if entries.isEmpty {
                     ContentUnavailableView("المجلد فارغ", systemImage: "folder", description: Text("أنشئ مجلدا أو أضف وثيقة من الكاميرا أو الصور أو الملفات."))
                 } else {
                     Text(selecting ? "حدد العناصر ثم اضغط نقل، أو اسحب أحد العناصر المحددة إلى مجلد آخر." : "اسحب الملف أو المجلد وأفلته فوق مجلد، أو اضغط تحديد لنقل عدة عناصر.")
@@ -287,7 +453,8 @@ private struct FolderBrowser: View {
                                 .frame(maxWidth: .infinity, alignment: .leading).padding().foregroundStyle(.teal)
                         }
                     }
-                    ForEach(Array(entries.enumerated()), id: \.element) { index, url in
+                    ForEach(indices, id: \.self) { index in
+                        let url = entries[index]
                         if url.hasDirectoryPath {
                             target(url) { row(url, index: index) }
                         } else {
@@ -295,23 +462,25 @@ private struct FolderBrowser: View {
                         }
                     }
                 }
-            }.padding()
+            }.padding().frame(maxWidth: 900).frame(maxWidth: .infinity)
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle(folder.lastPathComponent)
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "بحث في هذا المجلد")
+        .onChange(of: query) { _, _ in selected.formIntersection(visibleIndices.map { entries[$0] }) }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button(selecting ? "إلغاء" : "تحديد") {
                     if selecting { clearSelection() } else { selecting = true }
-                }.disabled(entries.isEmpty && !selecting)
+                }.disabled(indices.isEmpty && !selecting)
                 if !selecting {
                     Button { share(folder) } label: { Label("تصدير المجلد ZIP", systemImage: "square.and.arrow.up") }
                 }
             }
             ToolbarItemGroup(placement: .bottomBar) {
                 if selecting {
-                    Button(selected.count == entries.count ? "إلغاء الكل" : "تحديد الكل") {
-                        selected = selected.count == entries.count ? [] : Set(entries)
+                    Button(selected.count == indices.count ? "إلغاء الكل" : "تحديد الكل") {
+                        selected = selected.count == indices.count ? [] : Set(indices.map { entries[$0] })
                     }
                     Spacer()
                     Button("نقل (\(selected.count))") {

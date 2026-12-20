@@ -16,10 +16,32 @@ struct DeviceLinkView: View {
     }
     private func save(_ items: [RemoteAction]) { layout = items.map(\.rawValue).joined(separator: ",") }
     private var digits: String { code.compactMap(\.wholeNumberValue).map(String.init).joined() }
+    private func icon(_ action: RemoteAction) -> String {
+        switch action {
+        case .bothNext: return "chevron.forward.2"
+        case .bothPrevious: return "chevron.backward.2"
+        case .audienceNext, .notesNext: return "arrow.forward"
+        case .audiencePrevious, .notesPrevious: return "arrow.backward"
+        case .read: return "speaker.wave.2.fill"
+        case .blank: return "eye.slash.fill"
+        case .expandNotes, .expandAudience: return "arrow.up.left.and.arrow.down.right"
+        default: return "rectangle.on.rectangle"
+        }
+    }
+
     var body: some View {
         NavigationStack {
             List {
-                if !link.status.isEmpty { Text(link.status).accessibilityLabel("حالة الاتصال: " + link.status) }
+                HStack(spacing: 16) {
+                    Image(systemName: link.connected ? "checkmark.circle.fill" : "iphone.radiowaves.left.and.right")
+                        .font(.largeTitle).foregroundStyle(link.connected ? Studio.mint : .white)
+                        .frame(width: 60,height: 60).background(.white.opacity(0.14),in: Circle())
+                    VStack(alignment: .leading,spacing: 6) {
+                        Text(link.connected ? "متصل" : (link.mode == .idle ? "ربط الأجهزة" : "بانتظار الاتصال")).font(.title3.bold())
+                        Text(link.status.isEmpty ? "اختر طريقة الاتصال لبدء التحكم بالعرض." : link.status)
+                            .font(.subheadline).foregroundStyle(.white.opacity(0.9))
+                    }
+                }.foregroundStyle(.white).padding(.vertical,12).listRowBackground(Studio.ink(true))
                 if link.mode == .idle {
                     Picker("طريقة الاتصال", selection: $radio) {
                         ForEach(DeviceLink.Radio.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -68,9 +90,17 @@ struct DeviceLinkView: View {
                                 ForEach(RemoteAction.allCases, id: \.self) { action in Button(action.title) { save(buttons + [action]) } }
                             }
                         } else {
-                            ForEach(Array(buttons.enumerated()), id: \.offset) { _, action in
-                                Button(action.title) { link.send(action) }.frame(minHeight: 44).disabled(link.busy)
-                            }
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 125),spacing: 10)],spacing: 10) {
+                                ForEach(Array(buttons.enumerated()), id: \.offset) { _, action in
+                                    Button { link.send(action) } label: {
+                                        VStack(spacing: 9) {
+                                            Image(systemName: icon(action)).font(.title2.bold())
+                                            Text(action.title).font(.subheadline.bold()).multilineTextAlignment(.center)
+                                        }.foregroundStyle(.white).padding(6).frame(maxWidth: .infinity,minHeight: 90)
+                                            .background(Studio.ink(action != .notesNext && action != .notesPrevious && action != .read),in: RoundedRectangle(cornerRadius: 18))
+                                    }.buttonStyle(StudioPress()).disabled(link.busy)
+                                }
+                            }.padding(.vertical,6).listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                         }
                         Button(editing ? "حفظ الأزرار" : "تخصيص الأزرار") { editing.toggle() }
                     }

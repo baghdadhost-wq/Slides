@@ -32,14 +32,14 @@ struct Console: View {
     }
     private var blankButton: some View {
         Button { session.blank.toggle() } label: {
-            Label(session.blank ? "استئناف عرض الجمهور" : "تعتيم شاشة الجمهور",
-                  systemImage: session.blank ? "play.fill" : "rectangle.fill")
+            Label(session.blank ? "استئناف العرض" : "تعتيم الجمهور",
+                  systemImage: session.blank ? "play.fill" : "eye.slash.fill")
         }.buttonStyle(.bordered)
     }
 
     private var glassesButton: some View {
         Button { showingGlasses = true } label: {
-            Label("معاينة النظارة G2", systemImage: "eyeglasses")
+            Label("نظارة G2", systemImage: "eyeglasses")
         }.buttonStyle(.bordered)
     }
 
@@ -50,33 +50,45 @@ struct Console: View {
 
     var body: some View {
         GeometryReader { proxy in
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Button(action: home) { Image(systemName: "house").frame(minWidth: 36, minHeight: 36) }.accessibilityLabel("الرئيسية")
+            let compact = proxy.size.height < 490
+            VStack(alignment: .leading, spacing: compact ? 4 : 9) {
+                HStack(spacing: 5) {
+                    Button(action: home) { Image(systemName: "house.fill").frame(width: 40,height: 40) }
+                        .accessibilityLabel("الرئيسية")
+                    if proxy.size.width > 520 {
+                        Text("Slides").font(.system(.title2,design: .rounded,weight: .bold))
+                        Spacer()
+                    }
                     Button { updateVoice(); showingVoice = true } label: {
-                        Image(systemName: "waveform.circle").frame(minWidth: 36, minHeight: 36)
+                        Image(systemName: "waveform").frame(width: 40,height: 40)
                     }.accessibilityLabel("إعداد صوت القراءة")
                     Button { showingRemote = true } label: {
-                        Image(systemName: "keyboard").frame(minWidth: 36, minHeight: 36)
+                        Image(systemName: "keyboard").frame(width: 40,height: 40)
                     }.accessibilityLabel("تخصيص أزرار الريموت")
                     Button { showingLink = true } label: {
-                        Image(systemName: "iphone.radiowaves.left.and.right").frame(minWidth: 36, minHeight: 36)
+                        Image(systemName: "iphone.radiowaves.left.and.right").frame(width: 40,height: 40)
                     }.accessibilityLabel("ربط جهاز ثان")
-                    Spacer()
+                    if proxy.size.width <= 520 { Spacer(minLength: 2) }
                     Button { showingBroadcast = true } label: {
-                        Label("بث الجمهور", systemImage: "airplayvideo").font(.caption)
+                        Label("بث الجمهور", systemImage: "airplayvideo").font(.subheadline.bold())
+                            .lineLimit(1).minimumScaleFactor(0.75)
+                            .padding(.horizontal,14).frame(height: 38)
+                            .background(Studio.violet.gradient,in: Capsule())
                     }
-                }
+                }.foregroundStyle(.white).buttonStyle(StudioPress())
                 let layout = proxy.size.width > proxy.size.height ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 12))
                 layout {
                     Panel(deck: session.notes, notes: session.notes, audience: session.audience, title: "ملفي الخاص", symbol: "lock.fill", commands: commands, expand: { expanded = .notes }, reader: session.reader)
                     Panel(deck: session.audience, notes: session.notes, audience: session.audience, title: "عرض الجمهور", symbol: "display", commands: commands, expand: { expanded = .audience })
                 }
-                ViewThatFits(in: .horizontal) {
-                    HStack { blankButton; glassesButton }
-                    VStack { blankButton; glassesButton }
-                }
-            }.padding(12)
+                HStack(spacing: 8) {
+                    blankButton.tint(session.blank ? Color.orange : Studio.mint)
+                    glassesButton.tint(Studio.lavender)
+                }.font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                    .frame(maxWidth: .infinity)
+            }.padding(.horizontal, compact ? 8 : 12).padding(.vertical, compact ? 3 : 8)
+             .background(Studio.night.ignoresSafeArea())
+             .environment(\.colorScheme, .dark)
              .allowsHitTesting(expanded == nil)
              .accessibilityHidden(expanded != nil)
              .overlay {
@@ -168,28 +180,58 @@ struct Panel: View {
         ["pptx", "ppsx", "pdf", "gslides"].compactMap { UTType(filenameExtension: $0) }
     }
 
+    private var accent: Color { reader == nil ? Studio.mint : Studio.lavender }
+
+    @ViewBuilder private var sources: some View {
+        Button("اختيار ملف", systemImage: "folder") { picking = true }
+        Button("العروض المحفوظة", systemImage: "bookmark") { savedSlides = true }
+        Button("رابط Google Slides", systemImage: "link") { link = ""; enteringLink = true }
+    }
+
+    private var placeholder: some View {
+        Menu { sources } label: {
+            VStack(spacing: 7) {
+                ViewThatFits(in: .vertical) {
+                    VStack(spacing: 9) {
+                        Image(systemName: reader == nil ? "rectangle.on.rectangle" : "doc.text")
+                            .font(.system(size: 27,weight: .medium))
+                            .frame(width: 58,height: 58).background(accent.opacity(0.12),in: Circle())
+                        Text(reader == nil ? "اختر ما يشاهده الجمهور" : "أضف ملاحظاتك الخاصة")
+                            .font(.headline).foregroundStyle(.white)
+                    }.fixedSize(horizontal: false,vertical: true)
+                    Color.clear.frame(height: 0)
+                }
+                Label("فتح عرض",systemImage: "plus").font(.subheadline.bold())
+                    .padding(.horizontal,16).padding(.vertical,8).background(accent.opacity(0.14),in: Capsule())
+            }.foregroundStyle(accent)
+                .frame(maxWidth: .infinity,maxHeight: .infinity).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
     var body: some View {
         VStack(spacing: 5) {
-            HStack {
-                Label(title, systemImage: symbol).font(.headline)
-                Spacer()
+            HStack(spacing: 4) {
+                Label(title, systemImage: symbol).font(.subheadline.bold()).foregroundStyle(accent)
+                    .lineLimit(1).minimumScaleFactor(0.7)
+                Spacer(minLength: 2)
+                if let reader {
+                    ReadControl(reader: reader, deck: deck).labelStyle(.iconOnly)
+                        .tint(accent).accessibilityHint("اقرأ الشريحة الخاصة أو أوقف القراءة")
+                }
                 Button(action: expand) {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 44, height: 44)
+                    Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 38, height: 40)
                 }.disabled(deck.image == nil).accessibilityLabel("ملء الشاشة: " + title)
-                Menu {
-                    Button("اختيار ملف") { picking = true }
-                    Button("العروض المحفوظة") { savedSlides = true }
-                    Button("رابط Google Slides") { link = ""; enteringLink = true }
-                } label: { Image(systemName: "folder.badge.plus").frame(minWidth: 44, minHeight: 36) }
-                    .accessibilityLabel("فتح عرض في " + title).disabled(deck.busy)
-            }
-            if let reader { ReadControl(reader: reader, deck: deck) }
+                Menu { sources } label: {
+                    Image(systemName: "folder.badge.plus").frame(width: 38,height: 40)
+                }.accessibilityLabel("فتح عرض في " + title).disabled(deck.busy)
+            }.tint(accent)
             ZStack {
-                Color.black
                 if let image = deck.image {
+                    Color.black
                     Image(uiImage: image).resizable().scaledToFit()
                 } else {
-                    Text("اختر ملفا أو رابط عرض").font(.callout).foregroundStyle(.white)
+                    LinearGradient(colors: [accent.opacity(0.12),Studio.night], startPoint: .topLeading,endPoint: .bottomTrailing)
+                    if !deck.busy { placeholder }
                 }
                 if deck.busy {
                     VStack(spacing: 8) {
@@ -203,14 +245,21 @@ struct Panel: View {
             }.clipShape(RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
             .modifier(JointSwipe(notes: notes, audience: audience))
-            HStack {
-                Text(deck.name).lineLimit(1)
-                Spacer()
-                Text(deck.count == 0 ? "—" : "\(deck.index + 1) / \(deck.count)").monospacedDigit()
-            }.font(.caption)
-            SlideNavigation(deck: deck, notes: notes, audience: audience)
-        }.padding(8).frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+            if deck.count > 0 {
+                HStack(spacing: 10) {
+                    Text(deck.name).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    ProgressView(value: Double(deck.index + 1), total: Double(deck.count))
+                        .tint(accent).frame(maxWidth: 96)
+                    Text("\(deck.index + 1) / \(deck.count)").monospacedDigit()
+                        .environment(\.layoutDirection,.leftToRight)
+                }.font(.caption).foregroundStyle(.secondary)
+                SlideNavigation(deck: deck, notes: notes, audience: audience)
+            }
+        }.padding(.horizontal,9).padding(.top,2).padding(.bottom,9)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Studio.panel, in: RoundedRectangle(cornerRadius: 19))
+            .overlay { RoundedRectangle(cornerRadius: 19).strokeBorder(accent.opacity(0.18)).allowsHitTesting(false) }
             .onReceive(commands) { action in
                 guard !deck.busy else { return }
                 switch (reader != nil, action) {
@@ -256,22 +305,33 @@ private struct SlideNavigation: View {
     @ObservedObject var notes: Deck
     @ObservedObject var audience: Deck
 
-    private func pair(_ delta: Int) -> some View {
-        HStack(spacing: 5) {
-            Button(delta > 0 ? "التالي" : "السابق") {
-                Task { await deck.move(delta) }
-            }.buttonStyle(.bordered).disabled(!deck.canMove(delta))
-            Button(delta > 0 ? "التالي للجهتين" : "السابق للجهتين") {
-                Task { await Deck.moveTogether(notes, audience, by: delta) }
-            }.buttonStyle(.borderedProminent).tint(.blue)
-             .disabled(!notes.canMove(delta) || !audience.canMove(delta))
-        }
+    private func step(_ delta: Int, both: Bool) -> some View {
+        let title = delta > 0 ? (both ? "التالي للجهتين" : "التالي") : (both ? "السابق للجهتين" : "السابق")
+        let enabled = both ? notes.canMove(delta) && audience.canMove(delta) : deck.canMove(delta)
+        return Button {
+            Task {
+                if both { await Deck.moveTogether(notes, audience, by: delta) }
+                else { await deck.move(delta) }
+            }
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: delta > 0 ? (both ? "chevron.forward.2" : "chevron.forward") : (both ? "chevron.backward.2" : "chevron.backward"))
+                    .font(.subheadline.bold())
+                Text(title).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.65)
+            }.frame(maxWidth: .infinity,minHeight: 46)
+                .foregroundStyle(.white)
+                .background(both ? Studio.violet : Color.white.opacity(0.11),in: RoundedRectangle(cornerRadius: 11))
+                .opacity(enabled ? 1 : 0.46)
+        }.buttonStyle(StudioPress()).disabled(!enabled).accessibilityLabel(title)
     }
+
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack { pair(-1); Spacer(minLength: 4); pair(1) }.fixedSize(horizontal: true, vertical: false)
-            VStack(spacing: 2) { pair(-1); pair(1) }
-        }.font(.subheadline)
+        HStack(spacing: 5) {
+            step(-1,both: true)
+            step(-1,both: false)
+            step(1,both: false)
+            step(1,both: true)
+        }
     }
 }
 
@@ -313,16 +373,16 @@ private struct ExpandedSlide: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 4) {
-                SlideNavigation(deck: deck, notes: notes, audience: audience).tint(.blue)
+                SlideNavigation(deck: deck, notes: notes, audience: audience).padding(.horizontal, 12)
                 Button(action: previewGlasses) {
-                    Label("معاينة النظارة G2", systemImage: "eyeglasses")
+                    Label("نظارة G2", systemImage: "eyeglasses")
                 }.buttonStyle(.bordered)
             }
                 .padding(.vertical, 6)
                 .frame(maxWidth: .infinity)
-                .background(Color.black)
+                .background(Studio.night)
         }
-        .foregroundStyle(.white).tint(.white)
+        .foregroundStyle(.white).tint(Studio.lavender)
     }
 }
 
