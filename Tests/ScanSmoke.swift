@@ -119,6 +119,20 @@ enum ScanSmoke {
             precondition(Swift.zip(ink, dots).allSatisfy { abs(Int($0.0) - Int($0.1)) < 24 })
         }
 
+        let prior = try Data(contentsOf: fixture)
+        let shared = try ScanStorage.sharePDF(fixture)
+        defer { try? fm.removeItem(at: shared.deletingLastPathComponent()) }
+        let unchanged = try Data(contentsOf: fixture)
+        precondition(prior == unchanged)
+        let sharedInk = try samples(shared)
+        precondition(sharedInk == ink)
+        for file in [pdf, ordered, shared, temp.appendingPathComponent("mark-" + PDFTone.mono.rawValue + ".pdf")] {
+            let bytes = try Data(contentsOf: file)
+            for word in ["Quartz PDFContext","iPhone OS","Mac OS X","iPadOS","pdf-lib","OpenAI"] {
+                precondition(bytes.range(of: Data(word.utf8)) == nil, "Unexpected PDF metadata: " + word)
+            }
+        }
+        print("PDF export profile passed with unchanged originals and matching rendered marks")
         let original = try Data(contentsOf: pdf)
         let imported = try ScanStorage.importPDF(pdf, into: root)
         let second = try ScanStorage.importPDF(pdf, into: root)

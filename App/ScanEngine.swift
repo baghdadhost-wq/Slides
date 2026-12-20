@@ -249,7 +249,7 @@ actor ScanEngine {
                 }
             }
             if let failure { throw failure }
-            guard PDFDocument(url: temporary)?.pageCount == pages.count else { throw SlideError("تعذر حفظ كل الصفحات.") }
+            try ScanStorage.applyExportProfile(temporary, pages: pages.count)
         }
         try fm.moveItem(at: temporary, to: destination)
     }

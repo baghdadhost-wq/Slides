@@ -145,7 +145,7 @@ extension ScanStorage {
             }
         }
         guard withExtendedLifetime(sources, { output.write(to: temp) }) else { throw SlideError("تعذر حفظ الدمج.") }
-        try verifyPDF(temp, count: output.pageCount)
+        try applyExportProfile(temp, pages: output.pageCount)
         try fm.moveItem(at: temp, to: target)
     }
 
@@ -219,7 +219,7 @@ extension ScanStorage {
             }
         }
         if let failure { throw failure }
-        try verifyPDF(temp, count: doc.pageCount)
+        try applyExportProfile(temp, pages: doc.pageCount)
         try FileManager.default.moveItem(at: temp, to: target)
     }
 }
@@ -415,5 +415,97 @@ extension ScanStorage {
             throw error
         }
         return "تم نقل \(items.count) إلى «\(folder.lastPathComponent)»."
+    }
+}
+
+import JavaScriptCore
+
+// This is an export preset, not a provenance assertion or a digital signature.
+// Only rewrite a newly rendered file or a temporary copy. Never mutate the imported original.
+extension ScanStorage {
+    private static let pdfLibrary: String? = {
+        let location = ProcessInfo.processInfo.environment["SCAN_MODEL_DIR"].map { URL(fileURLWithPath: $0) }
+            ?? Bundle.main.bundleURL
+        return try? String(contentsOf: location.appendingPathComponent("pdf-lib.min.js"), encoding: .utf8)
+    }()
+
+    private static let profileScript = """
+async function exportDocument(bytes) {
+  const {PDFDocument, PDFName, PDFString, PDFDict, PDFRef, PDFStream} = PDFLib;
+  const pdf = await PDFDocument.load(bytes, {updateMetadata:false, parseSpeed:Infinity, throwOnInvalidObject:true});
+  const ctx = pdf.context;
+  const key = name => PDFName.of(name);
+  const objects = ctx.enumerateIndirectObjects();
+  const metadata = new Set();
+  for (const [ref, value] of objects) {
+    const dict = value instanceof PDFStream ? value.dict : value;
+    if (!(dict instanceof PDFDict)) continue;
+    if (dict.has(key("ByteRange")) || String(dict.get(key("Type"))) === "/Sig")
+      throw Error("SIGNED");
+    const xmp = dict.get(key("Metadata"));
+    if (xmp instanceof PDFRef && ctx.lookup(xmp) instanceof PDFStream) metadata.add(xmp);
+    dict.delete(key("Metadata"));
+    if (value instanceof PDFStream && String(dict.get(key("Type"))) === "/Metadata") metadata.add(ref);
+  }
+  metadata.forEach(ref => ctx.delete(ref));
+  const original = ctx.trailerInfo.Info;
+  const info = ctx.obj({
+    Author: PDFString.of("Lenovo"),
+    Creator: PDFString.of("Microsoft Word"),
+    Producer: PDFString.of("Microsoft Word")
+  });
+  if (original instanceof PDFRef && ctx.lookup(original) instanceof PDFDict) ctx.assign(original, info);
+  else ctx.trailerInfo.Info = ctx.register(info);
+  return pdf.save({addDefaultPage:false, updateFieldAppearances:false, objectsPerTick:Infinity, useObjectStreams:false});
+}
+exportDocument(inputPDF).then(function(output) { globalThis.resultPDF = output; },
+    function(error) { globalThis.exportFailure = String(error); });
+"""
+
+    static func applyExportProfile(_ file: URL, pages: Int) throws {
+        let failed = SlideError("تعذر تجهيز نسخة PDF. يمكنك مشاركة الملف الأصلي من قائمة الملف.")
+        guard let library = pdfLibrary, let js = JSContext(), let context = js.jsGlobalContextRef else { throw failed }
+        let source = try Data(contentsOf: file, options: .mappedIfSafe)
+        guard let array = JSObjectMakeTypedArray(context, kJSTypedArrayTypeUint8Array, source.count, nil),
+              let buffer = JSObjectGetTypedArrayBytesPtr(context, array, nil) else { throw failed }
+        source.copyBytes(to: buffer.assumingMemoryBound(to: UInt8.self), count: source.count)
+        js.setObject(JSValue(jsValueRef: array, in: js), forKeyedSubscript: "inputPDF" as NSString)
+        js.evaluateScript(library)
+        guard js.exception == nil else { throw failed }
+        js.evaluateScript(profileScript)
+        let error = js.objectForKeyedSubscript("exportFailure")?.toString() ?? ""
+        if error.contains("SIGNED") || error.lowercased().contains("encrypted") {
+            throw SlideError("الملف موقع رقميا أو مشفر. شارك الأصل للحفاظ على التوقيع والحماية.")
+        }
+        guard js.exception == nil, let value = js.objectForKeyedSubscript("resultPDF"), value.isObject,
+              let output = JSValueToObject(context, value.jsValueRef, nil) else { throw failed }
+        let size = JSObjectGetTypedArrayByteLength(context, output, nil)
+        let offset = JSObjectGetTypedArrayByteOffset(context, output, nil)
+        guard size > 0, let memory = JSObjectGetTypedArrayBytesPtr(context, output, nil) else { throw failed }
+        try withExtendedLifetime(js) {
+            try Data(bytesNoCopy: memory.advanced(by: offset), count: size, deallocator: .none).write(to: file, options: .atomic)
+        }
+        try verifyPDF(file, count: pages)
+        guard let attrs = PDFDocument(url: file)?.documentAttributes,
+              attrs[PDFDocumentAttribute.authorAttribute] as? String == "Lenovo",
+              attrs[PDFDocumentAttribute.creatorAttribute] as? String == "Microsoft Word",
+              attrs[PDFDocumentAttribute.producerAttribute] as? String == "Microsoft Word"
+        else { throw failed }
+    }
+
+    static func sharePDF(_ source: URL) throws -> URL {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let copy = folder.appendingPathComponent(source.lastPathComponent)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        do {
+            try fm.copyItem(at: source, to: copy)
+            let count = try openPDF(copy).pageCount
+            try applyExportProfile(copy, pages: count)
+            return copy
+        } catch {
+            try? fm.removeItem(at: folder)
+            throw error
+        }
     }
 }

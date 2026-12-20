@@ -223,12 +223,12 @@ private struct FolderBrowser: View {
     }
 
     private func share(_ url: URL) {
-        activity = "تحضير ZIP…"
+        activity = url.hasDirectoryPath ? "تحضير ZIP…" : "تجهيز نسخة PDF…"
         busy = true
         Task {
             defer { busy = false }
             do {
-                let result = try await Task.detached { try ScanStorage.archive(url) }.value
+                let result = try await Task.detached { url.hasDirectoryPath ? try ScanStorage.archive(url) : try ScanStorage.sharePDF(url) }.value
                 export = ExportedFolder(url: result)
             } catch { errorText = error.localizedDescription }
         }
@@ -286,6 +286,8 @@ private struct FolderBrowser: View {
             Button("ضغط ملفات PDF داخله") { tools = .compress(url, nil) }
             Button("تصدير ZIP") { share(url) }
         } else if url.pathExtension.lowercased() == "pdf" {
+            Button("تصدير نسخة PDF") { share(url) }
+            ShareLink(item: url) { Label("مشاركة الأصل دون تعديل", systemImage: "doc") }
             Button("ضغط PDF") { tools = .compress(folder, url) }
         }
         Button("حذف", systemImage: "trash", role: .destructive) { deleting = url }
@@ -380,7 +382,11 @@ private struct FolderBrowser: View {
                       systemImage: "folder").padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
             }
             if !selecting {
-                if !url.hasDirectoryPath { ShareLink(item: url).labelStyle(.iconOnly) }
+                if !url.hasDirectoryPath {
+                    if url.pathExtension.lowercased() == "pdf" {
+                        Button { share(url) } label: { Image(systemName: "square.and.arrow.up") }.accessibilityLabel("تصدير نسخة PDF")
+                    } else { ShareLink(item: url).labelStyle(.iconOnly) }
+                }
                 Menu { actions(url) } label: { Image(systemName: "ellipsis.circle").frame(width: 36, height: 44) }
             }
         }
@@ -547,10 +553,12 @@ private struct FolderBrowser: View {
         .quickLookPreview($preview)
         .fullScreenCover(isPresented: $scanning, onDismiss: reload) { ScanEditor(folder: folder) }
         .sheet(item: $export) { item in
-            VStack(spacing: 24) {
-                Image(systemName: "doc.zipper").font(.largeTitle)
+            let pdf = item.url.pathExtension.lowercased() == "pdf"
+            VStack(spacing: 16) {
+                Image(systemName: pdf ? "doc.richtext" : "doc.zipper").font(.largeTitle)
                 Text(item.url.lastPathComponent)
-                ShareLink(item: item.url) { Label("حفظ أو مشاركة ZIP", systemImage: "square.and.arrow.up") }.buttonStyle(.borderedProminent)
+                if pdf { Text("خصائص محاكاة Word · Lenovo\nالأصل محفوظ كما هو. هذا الوصف لا يثبت مصدر الملف.").font(.footnote).multilineTextAlignment(.center) }
+                ShareLink(item: item.url) { Label(pdf ? "حفظ أو مشاركة PDF" : "حفظ أو مشاركة ZIP", systemImage: "square.and.arrow.up") }.buttonStyle(.borderedProminent)
             }.presentationDetents([.medium])
         }
         .alert("مجلد جديد", isPresented: $creating) {
